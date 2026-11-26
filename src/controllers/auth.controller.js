@@ -199,7 +199,7 @@ const register = async (req, res, next) => {
       portfolioMedia,
       professionVideo,
       portfolioLinks,
-      bankDetails,
+      // bankDetails, // COMMENTED OUT — collected during withdrawal via Wallet
       isServiceProvider,
       securityQuestion,
       securityAnswer,
@@ -372,7 +372,8 @@ const register = async (req, res, next) => {
     };
     if (availability && availability.length > 0)
       userData.availability = availability;
-    if (bankDetails) userData.bankDetails = bankDetails;
+    // BANK DETAILS COMMENTED OUT — collected during withdrawal via Wallet
+    // if (bankDetails) userData.bankDetails = bankDetails;
 
     // Save security question/answer if provided
     if (securityQuestion) userData.securityQuestion = securityQuestion;
