@@ -506,6 +506,32 @@ const UserSchema = new mongoose.Schema(
       },
     ],
 
+    // ── Referral system ───────────────────────────────────────────────────
+    // Unique code this user can share with friends (generated at registration)
+    referralCode: {
+      type: String,
+      unique: true,
+      sparse: true,
+      uppercase: true,
+      trim: true,
+    },
+    // The user who referred this person (set once at registration)
+    referredBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    // How many people have registered using this user's referral code
+    referralCount: {
+      type: Number,
+      default: 0,
+    },
+    // Cumulative wallet credit earned through successful referrals
+    referralEarnings: {
+      type: Number,
+      default: 0,
+    },
+
     // Account deactivation / deletion fields
     deactivatedAt: { type: Date, default: null },
     reactivatedAt: { type: Date, default: null },
@@ -527,6 +553,8 @@ UserSchema.index({ "place.coordinates.lat": 1, "place.coordinates.lng": 1 });
 UserSchema.index({ skills: 1 });
 UserSchema.index({ isServiceProvider: 1 });
 UserSchema.index({ "rating.average": -1 });
+UserSchema.index({ referralCode: 1 }); // fast lookup when validating a code at registration
+UserSchema.index({ referredBy: 1 });   // fast lookup when fetching referred-users list
 
 // Hash password before saving
 UserSchema.pre("save", async function (next) {

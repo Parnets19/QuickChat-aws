@@ -113,10 +113,9 @@ const authorize = (...roles) => {
   return (req, res, next) => {
     // For admin role check — ONLY the real Admin-model account (set by protect).
     // The previous email-substring check ("@admin") was a security hole.
-    if (roles.includes("admin") && req.user?.isAdminAccount === true) {
+          if (roles.includes("admin") && req.user?.isAdminAccount === true) {
       return next();
     }
-
     // For service provider check
     if (roles.includes("provider") && req.user?.isServiceProvider) {
       return next();

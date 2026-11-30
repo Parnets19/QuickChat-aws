@@ -2266,6 +2266,50 @@ const changePassword = async (req, res, next) => {
   }
 };
 
+// @desc    Get referral stats for the logged-in user
+// @route   GET /api/users/referral-stats
+// @access  Private
+const getReferralStats = async (req, res, next) => {
+  try {
+    const userId = req.user._id || req.user.id;
+
+    // Fresh read to get latest referral fields
+    const user = await User.findById(userId)
+      .select('referralCode referralCount referralEarnings')
+      .lean();
+
+    if (!user) return next(new AppError('User not found', 404));
+
+    // People who used this user's code — only expose name + join date + bonus earned
+    const referredUsers = await User.find({ referredBy: userId })
+      .select('fullName profilePhoto createdAt')
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+
+    const BONUS = Number(process.env.REFERRAL_BONUS_AMOUNT) || 50;
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        referralCode:     user.referralCode || null,
+        referralCount:    user.referralCount || 0,
+        referralEarnings: user.referralEarnings || 0,
+        bonusPerReferral: BONUS,
+        referredUsers: referredUsers.map(u => ({
+          _id:        u._id,
+          fullName:   u.fullName,
+          profilePhoto: u.profilePhoto || null,
+          createdAt:  u.createdAt,
+          bonusEarned: BONUS,
+        })),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   getUserProfile,
   updateProfile,
@@ -2290,4 +2334,5 @@ module.exports = {
   reactivateAccount,
   requestAccountDeletion,
   changePassword,
+  getReferralStats,
 };

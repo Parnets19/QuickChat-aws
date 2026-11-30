@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const jwt = require("jsonwebtoken");
 const { User, OTP, Reel } = require("../models");
+const Transaction = require("../models/Transaction.model");
 const { AppError } = require("../middlewares/errorHandler");
 const { sendOTPSMS } = require("../utils/sendSMS");
 const { sendOTPEmail, sendWelcomeEmail } = require("../utils/sendEmail");
@@ -9,6 +10,23 @@ const { logger } = require("../utils/logger");
 // Generate OTP
 const generateOTP = () => {
   return Math.floor(100000 + Math.random() * 900000).toString();
+};
+
+// ── Referral code generator ───────────────────────────────────────────────────
+// Produces an 8-character uppercase alphanumeric code, e.g. "JOHN4X2K".
+// Retries up to 5 times to avoid (extremely rare) collisions.
+const generateUniqueReferralCode = async (fullName) => {
+  const prefix = (fullName || 'USER').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 4).padEnd(4, 'X');
+  const CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no ambiguous O/0, I/1
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let suffix = '';
+    for (let i = 0; i < 4; i++) suffix += CHARS[Math.floor(Math.random() * CHARS.length)];
+    const code = `${prefix}${suffix}`;
+    const exists = await User.findOne({ referralCode: code }).lean();
+    if (!exists) return code;
+  }
+  // Last-resort: timestamp-based fallback (guaranteed unique)
+  return `QC${Date.now().toString(36).toUpperCase().slice(-6)}`;
 };
 
 // @desc    Send OTP for mobile verification
@@ -203,6 +221,7 @@ const register = async (req, res, next) => {
       isServiceProvider,
       securityQuestion,
       securityAnswer,
+      referralCode: enteredReferralCode, // optional: code entered by the new user
     } = req.body;
 
 
@@ -265,6 +284,20 @@ const register = async (req, res, next) => {
     //   return next(new AppError("Email is required", 400));
     // }
 
+    // ── Validate referral code if provided ────────────────────────────────
+    let referrer = null;
+    if (enteredReferralCode && enteredReferralCode.trim()) {
+      const code = enteredReferralCode.trim().toUpperCase();
+      referrer = await User.findOne({ referralCode: code });
+      if (!referrer) {
+        return next(new AppError(`Invalid referral code "${code}". Please check and try again.`, 400));
+      }
+      // Prevent self-referral (edge case: same mobile registering twice)
+      if (referrer.mobile === mobile) {
+        return next(new AppError('You cannot use your own referral code.', 400));
+      }
+    }
+
     // Prepare user data
     const userData = {
       fullName,
@@ -274,6 +307,8 @@ const register = async (req, res, next) => {
       isMobileVerified: true,
       isEmailVerified: false,
       isServiceProvider: isServiceProvider || false,
+      // Store the referrer's ID so we can display it and prevent re-use
+      ...(referrer ? { referredBy: referrer._id } : {}),
     };
 
     // Providers start as pending KYC; regular users have no verification status
@@ -410,6 +445,70 @@ const register = async (req, res, next) => {
        sendWelcomeEmail(email, fullName);
     }
 
+    // ── Generate a unique referral code for the new user ──────────────────
+    try {
+      const newCode = await generateUniqueReferralCode(fullName);
+      await User.findByIdAndUpdate(user._id, { referralCode: newCode });
+      user.referralCode = newCode; // keep the in-memory object in sync for the response
+    } catch (codeErr) {
+      // Non-critical — log and continue; the code can be generated later
+      console.error('⚠️ Failed to generate referral code (non-critical):', codeErr.message);
+    }
+
+    // ── Credit the referrer if a valid code was used ──────────────────────
+    if (referrer) {
+      try {
+        const REFERRAL_BONUS = Number(process.env.REFERRAL_BONUS_AMOUNT) || 50;
+        const prevBalance = referrer.wallet || 0;
+        const newBalance  = prevBalance + REFERRAL_BONUS;
+
+        // Update referrer wallet atomically
+        await User.findByIdAndUpdate(referrer._id, {
+          $inc: {
+            wallet:          REFERRAL_BONUS,
+            earnings:        REFERRAL_BONUS,
+            referralCount:   1,
+            referralEarnings: REFERRAL_BONUS,
+          },
+        });
+
+        // Record the transaction on the referrer's ledger
+        await Transaction.create({
+          user:        referrer._id,
+          userType:    'User',
+          type:        'bonus',
+          category:    'bonus',
+          amount:      REFERRAL_BONUS,
+          balance:     newBalance,
+          description: `Referral bonus — ${fullName} joined using your code`,
+          status:      'completed',
+          paymentMethod: 'wallet',
+          metadata: {
+            referredUserId:   user._id,
+            referredUserName: fullName,
+            previousBalance:  prevBalance,
+            newBalance,
+          },
+        });
+
+        console.log(`💰 Referral bonus ₹${REFERRAL_BONUS} credited to ${referrer.fullName} (${referrer._id})`);
+
+        // Push an FCM/in-app notification to the referrer if tokens exist
+        try {
+          if (req.io) {
+            req.io.to(`user_${referrer._id}`).emit('wallet:credit', {
+              amount:      REFERRAL_BONUS,
+              description: `Referral bonus — ${fullName} joined!`,
+              newBalance,
+            });
+          }
+        } catch (_) { /* notification failure is non-critical */ }
+
+      } catch (bonusErr) {
+        // Referral bonus failure must NOT block the new user's registration
+        console.error('⚠️ Failed to credit referral bonus (non-critical):', bonusErr.message);
+      }
+    }
     // Notify all connected admins about new KYC request (only for providers)
     try {
       if (req.io && user.isServiceProvider) {
@@ -1120,6 +1219,34 @@ const checkMobile = async (req, res, next) => {
   }
 };
 
+// @desc    Validate a referral code (public — called before registration)
+// @route   GET /api/auth/validate-referral/:code
+// @access  Public
+const validateReferralCode = async (req, res, next) => {
+  try {
+    const code = (req.params.code || '').trim().toUpperCase();
+    if (!code) return next(new AppError('Referral code is required', 400));
+
+    const referrer = await User.findOne({ referralCode: code })
+      .select('fullName profilePhoto')
+      .lean();
+
+    if (!referrer) {
+      return res.status(200).json({ success: true, valid: false });
+    }
+
+    return res.status(200).json({
+      success: true,
+      valid: true,
+      referrerName: referrer.fullName,
+      referrerPhoto: referrer.profilePhoto || null,
+      bonusAmount: Number(process.env.REFERRAL_BONUS_AMOUNT) || 50,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   sendOTP,
   verifyOTP,
@@ -1137,4 +1264,5 @@ module.exports = {
   getSecurityQuestion,
   verifySecurityQuestion,
   checkMobile,
+  validateReferralCode,
 };

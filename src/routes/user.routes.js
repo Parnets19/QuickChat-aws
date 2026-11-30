@@ -23,6 +23,7 @@ const {
   reactivateAccount,
   requestAccountDeletion,
   changePassword,
+  getReferralStats,
 } = require('../controllers/user.controller');
 const { protect, isServiceProvider } = require('../middlewares/auth');
 const { uploadImage, uploadMedia, upload } = require('../middlewares/upload');
@@ -144,6 +145,9 @@ router.post('/deactivate', deactivateAccount);
 router.post('/reactivate', reactivateAccount);
 router.post('/request-deletion', requestAccountDeletion);
 router.post('/change-password', changePassword);
+
+// Referral stats (authenticated)
+router.get('/referral-stats', getReferralStats);
 
 module.exports = router;
 

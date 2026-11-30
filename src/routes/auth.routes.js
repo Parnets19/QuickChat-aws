@@ -16,6 +16,7 @@ const {
   getSecurityQuestion,
   verifySecurityQuestion,
   checkMobile,
+  validateReferralCode,
 } = require('../controllers/auth.controller');
 const { protect } = require('../middlewares/auth');
 const { otpLimiter, authLimiter } = require('../middlewares/rateLimiter');
@@ -38,6 +39,7 @@ router.post('/logout', protect, logout);
 router.post('/refresh-token', refreshToken);
 router.post('/fcm-token', protect, updateFCMToken);
 router.get('/check-mobile/:mobile', checkMobile);
+router.get('/validate-referral/:code', validateReferralCode);
 
 module.exports = router;
 
