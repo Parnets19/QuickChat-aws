@@ -2273,14 +2273,42 @@ const getReferralStats = async (req, res, next) => {
   try {
     const userId = req.user._id || req.user.id;
 
-    // Fresh read to get latest referral fields
-    const user = await User.findById(userId)
-      .select('referralCode referralCount referralEarnings')
-      .lean();
+    // Fresh read to get latest referral fields (non-lean so we can save)
+    let user = await User.findById(userId)
+      .select('fullName referralCode referralCount referralEarnings');
 
     if (!user) return next(new AppError('User not found', 404));
 
-    // People who used this user's code — only expose name + join date + bonus earned
+    // ── Auto-generate a referral code for users who don't have one yet ────
+    // This handles all accounts created before the referral feature was added.
+    if (!user.referralCode) {
+      try {
+        const prefix = (user.fullName || 'USER')
+          .replace(/[^A-Z0-9]/gi, '')
+          .toUpperCase()
+          .slice(0, 4)
+          .padEnd(4, 'X');
+        const CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        let newCode = null;
+
+        for (let attempt = 0; attempt < 10; attempt++) {
+          let suffix = '';
+          for (let i = 0; i < 4; i++) suffix += CHARS[Math.floor(Math.random() * CHARS.length)];
+          const candidate = `${prefix}${suffix}`;
+          const exists = await User.findOne({ referralCode: candidate }).lean();
+          if (!exists) { newCode = candidate; break; }
+        }
+        if (!newCode) newCode = `QC${Date.now().toString(36).toUpperCase().slice(-6)}`;
+
+        user.referralCode = newCode;
+        await user.save();
+        console.log(`✅ Auto-generated referral code "${newCode}" for user ${userId}`);
+      } catch (codeErr) {
+        console.error('⚠️ Failed to auto-generate referral code:', codeErr.message);
+      }
+    }
+
+    // People who used this user's code
     const referredUsers = await User.find({ referredBy: userId })
       .select('fullName profilePhoto createdAt')
       .sort({ createdAt: -1 })
@@ -2297,11 +2325,11 @@ const getReferralStats = async (req, res, next) => {
         referralEarnings: user.referralEarnings || 0,
         bonusPerReferral: BONUS,
         referredUsers: referredUsers.map(u => ({
-          _id:        u._id,
-          fullName:   u.fullName,
+          _id:          u._id,
+          fullName:     u.fullName,
           profilePhoto: u.profilePhoto || null,
-          createdAt:  u.createdAt,
-          bonusEarned: BONUS,
+          createdAt:    u.createdAt,
+          bonusEarned:  BONUS,
         })),
       },
     });
