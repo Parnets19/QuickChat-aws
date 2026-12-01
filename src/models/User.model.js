@@ -114,6 +114,19 @@ const UserSchema = new mongoose.Schema(
         trim: true,
       },
     ],
+    // Category picked at registration (Step 2, "Related Category"), e.g. "Health".
+    // When "Others" is picked, professionCategoryOther holds what the user typed.
+    professionCategory: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    professionCategoryOther: {
+      type: String,
+      trim: true,
+      maxlength: 60,
+      default: null,
+    },
     serviceCategories: [
       {
         type: mongoose.Schema.Types.Mixed, // Accepts both ObjectId and String

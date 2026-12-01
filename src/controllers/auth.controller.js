@@ -12,6 +12,26 @@ const generateOTP = () => {
   return Math.floor(100000 + Math.random() * 900000).toString();
 };
 
+// "Related Category" options shown in Step 2 of registration (must match the app)
+const PROFESSION_CATEGORIES = [
+  "Health",
+  "Religious / Devotional",
+  "Entertainment",
+  "Singing",
+  "Education",
+  "Technology / AI",
+  "Career Discussion",
+  "Motivation",
+  "Food / Cooking",
+  "Travel",
+  "Business",
+  "Finance",
+  "Relationship / Family",
+  "Village / Agriculture",
+  "Sports / Cricket",
+  "Others",
+];
+
 // ── Referral code generator ───────────────────────────────────────────────────
 // Produces an 8-character uppercase alphanumeric code, e.g. "JOHN4X2K".
 // Retries up to 5 times to avoid (extremely rare) collisions.
@@ -222,7 +242,25 @@ const register = async (req, res, next) => {
       securityQuestion,
       securityAnswer,
       referralCode: enteredReferralCode, // optional: code entered by the new user
+      professionCategory,
+      professionCategoryOther,
     } = req.body;
+
+    // Related Category (Step 2) — must be one of the fixed list when provided
+    let cleanCategory = null;
+    let cleanCategoryOther = null;
+    if (professionCategory) {
+      if (!PROFESSION_CATEGORIES.includes(professionCategory)) {
+        return next(new AppError("Please choose a valid Related Category.", 400));
+      }
+      cleanCategory = professionCategory;
+      if (professionCategory === "Others") {
+        cleanCategoryOther = String(professionCategoryOther || "").trim().slice(0, 60);
+        if (!cleanCategoryOther) {
+          return next(new AppError("Please specify your category.", 400));
+        }
+      }
+    }
 
 
 
@@ -317,6 +355,8 @@ const register = async (req, res, next) => {
     }
 
     // Add optional fields if provided
+    if (cleanCategory) userData.professionCategory = cleanCategory;
+    if (cleanCategoryOther) userData.professionCategoryOther = cleanCategoryOther;
     if (dateOfBirth) userData.dateOfBirth = new Date(dateOfBirth);
     if (gender) userData.gender = gender;
     if (place) userData.place = place;
