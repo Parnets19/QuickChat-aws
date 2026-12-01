@@ -102,7 +102,7 @@ const populateConsultationUser = async (consultation) => {
 
     try {
       // First try to find as regular user
-      let user = await User.findById(userId).select("fullName profilePhoto");
+      let user = await User.findById(userId).select("fullName profilePhoto profession");
 
       if (!user) {
         // If not found as regular user, try as guest user
@@ -151,7 +151,7 @@ const populateConsultationUser = async (consultation) => {
           ? consultationObj.provider
           : consultationObj.provider._id;
       const provider = await User.findById(providerId).select(
-        "fullName profilePhoto rates"
+        "fullName profilePhoto rates profession"
       );
       if (provider) {
         consultationObj.provider = provider;
