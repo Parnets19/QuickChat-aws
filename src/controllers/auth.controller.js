@@ -12,6 +12,17 @@ const generateOTP = () => {
   return Math.floor(100000 + Math.random() * 900000).toString();
 };
 
+// Reels feed tab for a video: only 'entertainment' is special, everything else
+// (missing / unknown) is 'professional' — matches the schema default.
+const normalizeReelCategory = (value) =>
+  value === 'entertainment' ? 'entertainment' : 'professional';
+const withReelCategory = (items) =>
+  Array.isArray(items)
+    ? items.map((it) =>
+        it && typeof it === 'object' ? { ...it, reelCategory: normalizeReelCategory(it.reelCategory) } : it
+      )
+    : items;
+
 // "Related Category" options shown in Step 2 of registration (must match the app)
 const PROFESSION_CATEGORIES = [
   "Health",
@@ -386,7 +397,7 @@ const register = async (req, res, next) => {
       };
     }
     if (portfolioMedia && portfolioMedia.length > 0)
-      userData.portfolioMedia = portfolioMedia;
+      userData.portfolioMedia = withReelCategory(portfolioMedia);
     // Profession/intro videos go in their OWN field (User.professionVideo), which
     // is what the profile screens read and edit. Registration used to fold these
     // into portfolioMedia, so a video uploaded at signup never appeared in the
@@ -396,7 +407,7 @@ const register = async (req, res, next) => {
       userData.professionVideo = professionVideo
         .map((v) => {
           const url = typeof v === "string" ? v : v?.url;
-          return url ? { url } : null;
+          return url ? { url, reelCategory: normalizeReelCategory(v?.reelCategory) } : null;
         })
         .filter(Boolean);
     }

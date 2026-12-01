@@ -25,6 +25,12 @@ const ReelSchema = new mongoose.Schema(
       },
     },
     thumbnailUrl: String,
+    // Which Reels feed tab this reel appears in
+    reelCategory: {
+      type: String,
+      enum: ['professional', 'entertainment'],
+      default: 'professional',
+    },
     caption: {
       type: String,
       maxlength: 2200,

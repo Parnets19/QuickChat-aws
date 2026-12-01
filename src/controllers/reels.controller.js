@@ -16,7 +16,7 @@ const getReelOwnerId = async (reelId) => {
 // @access  Private
 const createReel = async (req, res, next) => {
   try {
-    const { videoUrl, thumbnailUrl, caption, tags } = req.body;
+    const { videoUrl, thumbnailUrl, caption, tags, reelCategory } = req.body;
     const userId = req.user._id;
 
     const reel = await Reel.create({
@@ -25,6 +25,7 @@ const createReel = async (req, res, next) => {
       thumbnailUrl,
       caption,
       tags,
+      reelCategory: reelCategory === 'entertainment' ? 'entertainment' : 'professional',
     });
 
     res.status(201).json({ success: true, data: reel });
@@ -42,6 +43,10 @@ const getReels = async (req, res, next) => {
     const userId = req.user?._id;
     const page = Math.max(1, parseInt(req.query.page) || 1);
     const limit = Math.min(50, parseInt(req.query.limit) || 15);
+    // Feed tab: 'professional' | 'entertainment' | 'both' (default / anything else)
+    const category = ['professional', 'entertainment'].includes(req.query.category)
+      ? req.query.category
+      : 'both';
 
     // Simple Instagram-like algorithm:
     // 1. Reels from users you follow first
@@ -105,6 +110,7 @@ const getReels = async (req, res, next) => {
             isActive: true,
             createdAt: video.createdAt || new Date(Date.now() - index * 1000),
             isProviderReel: true,
+            reelCategory: video.reelCategory === 'entertainment' ? 'entertainment' : 'professional',
             source: 'professionVideo',
             sourceIndex: index
           });
@@ -135,6 +141,7 @@ const getReels = async (req, res, next) => {
             isActive: true,
             createdAt: media.createdAt || new Date(Date.now() - index * 1000),
             isProviderReel: true,
+            reelCategory: media.reelCategory === 'entertainment' ? 'entertainment' : 'professional',
             source: 'portfolioMedia',
             sourceIndex: index
           });
@@ -150,6 +157,13 @@ const getReels = async (req, res, next) => {
     let combinedItems = [...reels, ...providerPortfolioItems].filter(
       item => item.type === 'video' && (item.videoUrl)
     );
+
+    // Professional / Entertainment tab. Items without a category count as professional.
+    if (category !== 'both') {
+      combinedItems = combinedItems.filter(
+        item => (item.reelCategory === 'entertainment' ? 'entertainment' : 'professional') === category
+      );
+    }
 
     // If user is logged in, prioritize items from followed users
     if (userId) {

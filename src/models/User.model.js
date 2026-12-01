@@ -77,6 +77,11 @@ const UserSchema = new mongoose.Schema(
           enum: ["image", "video"],
         },
         url: String,
+        reelCategory: {
+          type: String,
+          enum: ['professional', 'entertainment'],
+          default: 'professional',
+        }, // which Reels feed tab this video appears in
         hidden: { type: Boolean, default: false }, // admin-hidden from reels feed
         likes: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
         comments: [
@@ -94,6 +99,12 @@ const UserSchema = new mongoose.Schema(
     professionVideo: [
       {
         url: String,
+        reelCategory: {
+          type: String,
+          enum: ['professional', 'entertainment'],
+          default: 'professional',
+        }, // which Reels feed tab this video appears in
+
         hidden: { type: Boolean, default: false }, // admin-hidden from reels feed
         likes: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
         comments: [

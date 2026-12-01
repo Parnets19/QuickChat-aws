@@ -12,6 +12,17 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true, mode: 0o755 });
 }
 
+// Reels feed tab for a video: only 'entertainment' is special, everything else
+// (missing / unknown) is 'professional' — matches the schema default.
+const normalizeReelCategory = (value) =>
+  value === 'entertainment' ? 'entertainment' : 'professional';
+const withReelCategory = (items) =>
+  Array.isArray(items)
+    ? items.map((it) =>
+        it && typeof it === 'object' ? { ...it, reelCategory: normalizeReelCategory(it.reelCategory) } : it
+      )
+    : items;
+
 const KYC_PROFILE_FIELDS = [
   "fullName", "email", "dateOfBirth", "gender", "place", "address",
   "profession", "education", "hobbies", "skills", "languagesKnown", "bio",
@@ -606,6 +617,9 @@ const updateProviderSettings = async (req, res, next) => {
         updateData[field] = req.body[field];
       }
     });
+    // Keep each video's Reels tab to a valid value
+    if (updateData.professionVideo) updateData.professionVideo = withReelCategory(updateData.professionVideo);
+    if (updateData.portfolioMedia) updateData.portfolioMedia = withReelCategory(updateData.portfolioMedia);
 
     const kycFieldsChanged = changedFields(updateData, currentUser, [
       "serviceCategories", "portfolioMedia", "professionVideo",
