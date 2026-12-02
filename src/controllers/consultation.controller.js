@@ -1346,10 +1346,44 @@ const getProviderRatings = async (req, res, next) => {
     // Get provider rating summary
     const provider = await User.findById(providerId).select("rating");
 
+    // Attach the reviewer's photo, and whether their profile can be opened.
+    // Anonymous reviews and guest reviewers get no reviewer details.
+    const mongoose = require("mongoose");
+    const reviewerIds = [
+      ...new Set(
+        ratings
+          .filter((r) => !r.isAnonymous && mongoose.Types.ObjectId.isValid(String(r.user)))
+          .map((r) => String(r.user))
+      ),
+    ];
+    const reviewers = reviewerIds.length
+      ? await User.find({ _id: { $in: reviewerIds } })
+          .select("fullName profilePhoto isServiceProvider providerVerificationStatus isProfileHidden status")
+          .lean()
+      : [];
+    const reviewerMap = new Map(reviewers.map((u) => [String(u._id), u]));
+    const ratingsWithReviewer = ratings.map((r) => {
+      const obj = r.toObject ? r.toObject() : r;
+      const u = !obj.isAnonymous ? reviewerMap.get(String(obj.user)) : null;
+      obj.reviewer = u
+        ? {
+            _id: u._id,
+            fullName: u.fullName,
+            profilePhoto: u.profilePhoto || null,
+            // same rules as GET /users/profile/:id
+            canOpenProfile:
+              !u.isProfileHidden &&
+              u.status === "active" &&
+              (!u.isServiceProvider || u.providerVerificationStatus === "verified"),
+          }
+        : null;
+      return obj;
+    });
+
     res.status(200).json({
       success: true,
       data: {
-        ratings,
+        ratings: ratingsWithReviewer,
         summary: provider?.rating || { average: 0, count: 0 },
         pagination: {
           page: parseInt(page),

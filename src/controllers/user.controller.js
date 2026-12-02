@@ -28,12 +28,10 @@ const KYC_PROFILE_FIELDS = [
   "profession", "education", "hobbies", "skills", "languagesKnown", "bio",
   "portfolioLinks",
 ];
-
 const changedFields = (updates, current, fields) => fields.filter((field) => {
   if (updates[field] === undefined) return false;
   return JSON.stringify(updates[field] ?? null) !== JSON.stringify(current?.[field] ?? null);
 });
-
 const getKycResubmissionUpdates = (user, hasKycChanges) => {
   const rejected = user?.providerVerificationStatus === "rejected";
   const correctionResubmission = user?.providerVerificationStatus === "pending" && user?.correctionRequested;
@@ -48,7 +46,6 @@ const getKycResubmissionUpdates = (user, hasKycChanges) => {
     verifiedBy: null,
   };
 };
-
 const notifyKycResubmission = (io, user) => {
   io?.to("admin_room").emit("admin:kyc_resubmitted", {
     userId: user._id,
@@ -58,8 +55,7 @@ const notifyKycResubmission = (io, user) => {
     providerVerificationStatus: "pending",
   });
 };
-
-// @desc    Get user profile
+   // @desc    Get user profile
 // @route   GET /api/users/profile/:id
 // @access  Public
 const getUserProfile = async (req, res, next) => {
@@ -127,7 +123,6 @@ const getUserProfile = async (req, res, next) => {
     next(error);
   }
 };
-
 // @desc    Update user profile
 // @route   PUT /api/users/profile
 // @access  Private
@@ -1134,7 +1129,6 @@ const getDashboard = async (req, res, next) => {
     next(error);
   }
 };
-
 // Helper function to calculate profile completion percentage
 const calculateProfileCompletion = (user) => {
   const requiredFields = [
@@ -1160,7 +1154,6 @@ const calculateProfileCompletion = (user) => {
 
   return Math.round((completedFields / requiredFields.length) * 100);
 };
-
 // @desc    Update bank details
 // @route   PUT /api/users/bank-details
 // @access  Private
@@ -1196,7 +1189,6 @@ const updateBankDetails = async (req, res, next) => {
     next(error);
   }
 };
-
 // @desc    Search service providers
 // @route   GET /api/users/search
 // @access  Public
@@ -1478,6 +1470,27 @@ const searchProviders = async (req, res, next) => {
           pages: Math.ceil(filteredTotal / parseInt(limit)),
         },
       });
+    } else if (sortBy === 'rating') {
+      // ── Rating: rank by stars AND by how many people rated ──────────────────
+      // Weighted score = (PRIOR_COUNT × PRIOR_MEAN + average × reviews) / (PRIOR_COUNT + reviews)
+      // A provider with few reviews is pulled towards PRIOR_MEAN, so 5.0 from 1 review
+      // ranks below 4.95 from 107 reviews. Ties: more reviews first.
+      const PRIOR_MEAN = 3.5;
+      const PRIOR_COUNT = 5;
+      const weighted = p => {
+        const avg = p.rating?.average || 0;
+        const n = p.rating?.count || 0;
+        return n > 0 ? (PRIOR_COUNT * PRIOR_MEAN + avg * n) / (PRIOR_COUNT + n) : 0;
+      };
+      const allMatching = await User.find(query)
+        .select('-wallet -earnings -bankDetails -password')
+        .populate('serviceCategories')
+        .limit(1000); // cap to avoid memory issues
+      allMatching.sort(
+        (a, b) => weighted(b) - weighted(a) || (b.rating?.count || 0) - (a.rating?.count || 0)
+      );
+      const startIdx = (parseInt(page) - 1) * parseInt(limit);
+      providers = allMatching.slice(startIdx, startIdx + parseInt(limit));
     } else {
       // ── Sort by the requested sort option (no distance filtering) ──
       providers = await User.find(query)
@@ -1504,7 +1517,6 @@ const searchProviders = async (req, res, next) => {
     next(error);
   }
 };
-
 // @desc    Get user documents
 // @route   GET /api/users/documents
 // @access  Private
@@ -1752,7 +1764,6 @@ const getUserDocuments = async (req, res, next) => {
     next(error);
   }
 };
-
 // @desc    Update document (re-upload)
 // @route   PUT /api/users/documents/:documentId
 // @access  Private
@@ -1823,7 +1834,6 @@ const updateDocument = async (req, res, next) => {
     next(error);
   }
 };
-
 // @desc    Delete document
 // @route   DELETE /api/users/documents/:documentId
 // @access  Private
@@ -1874,7 +1884,6 @@ const deleteDocument = async (req, res, next) => {
     next(error);
   }
 };
-
 // @desc    Update consultation status (manual offline/online toggle)
 // @route   PUT /api/users/consultation-status
 // @access  Private (Service Provider only)
@@ -1963,7 +1972,6 @@ const updateConsultationStatus = async (req, res, next) => {
     next(error);
   }
 };
-
 // @desc    Get provider verification status
 // @route   GET /api/users/verification-status
 // @access  Private (Service Provider only)
@@ -2008,7 +2016,6 @@ const getVerificationStatus = async (req, res, next) => {
     next(error);
   }
 };
-
 // ── Deactivate account (user-initiated) ──────────────────────────────────────
 const deactivateAccount = async (req, res, next) => {
   try {
@@ -2056,7 +2063,6 @@ const deactivateAccount = async (req, res, next) => {
     next(error);
   }
 };
-
 // ── Reactivate account (user-initiated) ──────────────────────────────────────
 const reactivateAccount = async (req, res, next) => {
   try {
@@ -2087,7 +2093,6 @@ const reactivateAccount = async (req, res, next) => {
     next(error);
   }
 };
-
 // ── Request account deletion ──────────────────────────────────────────────────
 const requestAccountDeletion = async (req, res, next) => {
   try {
@@ -2144,7 +2149,6 @@ const requestAccountDeletion = async (req, res, next) => {
     next(error);
   }
 };
-
 // @desc    Get all distinct location values from verified providers
 // @route   GET /api/users/locations
 // @access  Public
@@ -2188,7 +2192,6 @@ const getLocations = async (req, res, next) => {
     next(error);
   }
 };
-
 // @desc    Get all distinct filter options (professions, skills, languages) from ALL verified providers
 // @route   GET /api/users/filter-options
 // @access  Public
@@ -2238,7 +2241,6 @@ const getFilterOptions = async (req, res, next) => {
     next(error);
   }
 };
-
 // @desc    Change password
 // @route   POST /api/users/change-password
 // @access  Private
@@ -2279,7 +2281,6 @@ const changePassword = async (req, res, next) => {
     next(error);
   }
 };
-
 // @desc    Get referral stats for the logged-in user
 // @route   GET /api/users/referral-stats
 // @access  Private
@@ -2351,7 +2352,6 @@ const getReferralStats = async (req, res, next) => {
     next(error);
   }
 };
-
 module.exports = {
   getUserProfile,
   updateProfile,
