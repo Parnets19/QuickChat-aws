@@ -2284,7 +2284,7 @@ const changePassword = async (req, res, next) => {
 // @desc    Get referral stats for the logged-in user
 // @route   GET /api/users/referral-stats
 // @access  Private
-const getReferralStats = async (req, res, next) => {
+  const getReferralStats = async (req, res, next) => {
   try {
     const userId = req.user._id || req.user.id;
 
