@@ -7,6 +7,9 @@ const { sendOTPSMS } = require("../utils/sendSMS");
 const { sendOTPEmail, sendWelcomeEmail } = require("../utils/sendEmail");
 const { logger } = require("../utils/logger");
 
+// A verified OTP stays valid this long, so the rest of registration can be completed
+const VERIFIED_OTP_TTL_MS = 60 * 60 * 1000; // 60 minutes
+
 // Generate OTP
 const generateOTP = () => {
   return Math.floor(100000 + Math.random() * 900000).toString();
@@ -168,6 +171,7 @@ const verifyOTP = async (req, res, next) => {
       const existingOTP = await OTP.findOne({ mobile, email, purpose });
       if (existingOTP) {
         existingOTP.isVerified = true;
+        existingOTP.expiresAt = new Date(Date.now() + VERIFIED_OTP_TTL_MS);
         await existingOTP.save();
         console.log("✅ Updated existing OTP to verified for bypass");
       } else {
@@ -179,7 +183,7 @@ const verifyOTP = async (req, res, next) => {
           type: email ? "email" : "mobile",
           purpose: purpose || "registration",
           isVerified: true,
-          expiresAt: new Date(Date.now() + 10 * 60 * 1000), // 10 minutes
+          expiresAt: new Date(Date.now() + VERIFIED_OTP_TTL_MS),
         });
         console.log("✅ Created new verified OTP record for bypass");
       }
@@ -205,6 +209,9 @@ const verifyOTP = async (req, res, next) => {
     }
 
     otpDoc.isVerified = true;
+    // The number is verified on Step 1 of registration and the account is
+    // created at Step 5, so keep the verified record long enough to finish.
+    otpDoc.expiresAt = new Date(Date.now() + VERIFIED_OTP_TTL_MS);
     await otpDoc.save();
 
     res.status(200).json({
