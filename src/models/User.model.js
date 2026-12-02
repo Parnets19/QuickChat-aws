@@ -69,6 +69,19 @@ const UserSchema = new mongoose.Schema(
       name: String,
       uploadedAt: Date,
     },
+    // Up to 6 professional certificates uploaded at registration (write-once,
+    // same rules as professionalCertificate). professionalCertificate keeps the
+    // first one so older screens still show it.
+    professionalCertificates: {
+      type: [
+        {
+          url: String,
+          name: String,
+          uploadedAt: Date,
+        },
+      ],
+      default: undefined,
+    },
     profilePhoto: String,
     portfolioMedia: [
       {

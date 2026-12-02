@@ -1523,7 +1523,7 @@ const searchProviders = async (req, res, next) => {
 const getUserDocuments = async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id).select(
-      "profilePhoto aadharDocuments professionalCertificate portfolioMedia professionVideo portfolioLinks aadharNumber isAadharVerified providerVerificationStatus"
+      "profilePhoto aadharDocuments professionalCertificate professionalCertificates portfolioMedia professionVideo portfolioLinks aadharNumber isAadharVerified providerVerificationStatus"
     );
 
     if (!user) {
@@ -1681,22 +1681,27 @@ const getUserDocuments = async (req, res, next) => {
 
     // Professional Certificate (optional, read-only — no edit/delete handler
     // exists for it, so the UI renders it as locked)
-    if (user.professionalCertificate?.url) {
-      const fileSize = await getFileSize(user.professionalCertificate.url);
+    // Professional certificates (read-only). Use the list when present, otherwise
+    // the single legacy field.
+    const certificates =
+      Array.isArray(user.professionalCertificates) && user.professionalCertificates.length > 0
+        ? user.professionalCertificates
+        : user.professionalCertificate?.url
+        ? [user.professionalCertificate]
+        : [];
+    for (let ci = 0; ci < certificates.length; ci++) {
+      const cert = certificates[ci];
+      if (!cert?.url) continue;
+      const fileSize = await getFileSize(cert.url);
       documents.push({
-        id: "professional-certificate",
-        // Show a consistent label as the card title; keep the raw uploaded
-        // filename separately so it can still be surfaced if needed.
-        name: "Professional Certificate",
-        fileName: user.professionalCertificate.name || "",
+        // first keeps the original id so existing handling is unchanged
+        id: ci === 0 ? "professional-certificate" : `professional-certificate-${ci + 1}`,
+        name: certificates.length > 1 ? `Professional Certificate ${ci + 1}` : "Professional Certificate",
+        fileName: cert.name || "",
         type: "certificate",
-        url: ensureFullUrl(user.professionalCertificate.url),
+        url: ensureFullUrl(cert.url),
         size: fileSize,
-        date:
-          user.professionalCertificate.uploadedAt ||
-          user.updatedAt ||
-          user.createdAt ||
-          currentDate,
+        date: cert.uploadedAt || user.updatedAt || user.createdAt || currentDate,
         status: user.providerVerificationStatus === "verified" ? "verified" : "pending",
         readOnly: true,
       });

@@ -252,6 +252,7 @@ const register = async (req, res, next) => {
       profilePhoto,
       aadharDocuments,
       professionalCertificate,
+      professionalCertificates,
       portfolioMedia,
       professionVideo,
       portfolioLinks,
@@ -392,16 +393,21 @@ const register = async (req, res, next) => {
       userData.languagesKnown = languagesKnown;
     if (bio) userData.bio = bio;
     if (profilePhoto) userData.profilePhoto = profilePhoto;
-    if (aadharDocuments) userData.aadharDocuments = aadharDocuments;
+    // Government ID is no longer collected at registration, so it isn't stored.
     // Optional professional certificate (doctors, lawyers, ...). Accepted only
     // here at registration — there is no update path, which is what makes it
     // uneditable afterwards.
-    if (professionalCertificate?.url) {
-      userData.professionalCertificate = {
-        url: professionalCertificate.url,
-        name: professionalCertificate.name || '',
-        uploadedAt: new Date(),
-      };
+    // Professional certificates: new clients send a list (max 6); older clients
+    // send a single one. Store the list, and keep the first as the single field.
+    const MAX_CERTIFICATES = 6;
+    const certList = (Array.isArray(professionalCertificates) ? professionalCertificates : [])
+      .concat(professionalCertificate?.url && !Array.isArray(professionalCertificates) ? [professionalCertificate] : [])
+      .filter((c) => c && typeof c.url === "string" && c.url.trim())
+      .slice(0, MAX_CERTIFICATES)
+      .map((c) => ({ url: c.url.trim(), name: String(c.name || "").slice(0, 200), uploadedAt: new Date() }));
+    if (certList.length > 0) {
+      userData.professionalCertificates = certList;
+      userData.professionalCertificate = certList[0];
     }
     if (portfolioMedia && portfolioMedia.length > 0)
       userData.portfolioMedia = withReelCategory(portfolioMedia);
