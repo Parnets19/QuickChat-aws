@@ -232,6 +232,17 @@ const createConsultation = async (req, res, next) => {
       );
     }
 
+    // Provider switched "Disable Calls" on (consultationStatus = 'offline'):
+    // audio/video can't be booked; chat is still allowed.
+    if (provider.consultationStatus === "offline" && (type === "audio" || type === "video")) {
+      return next(
+        new AppError(
+          `${provider.fullName || "This provider"} has turned off calls right now. You can still send them a message.`,
+          409
+        )
+      );
+    }
+
     // Check if provider is busy (in another call)
     if (provider.isInCall && (type === "audio" || type === "video")) {
       return next(
