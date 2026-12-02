@@ -364,6 +364,17 @@ const startConsultation = async (req, res) => {
       });
     }
 
+    // 🚫 CALLS-OFF GUARD: the provider switched "Disable Calls" on in the app
+    // (consultationStatus = 'offline'). Chat stays allowed; audio/video don't ring.
+    if (provider.consultationStatus === "offline" && consultationType !== "chat") {
+      console.log("🚫 CALL REJECTED - PROVIDER HAS CALLS DISABLED:", { providerId });
+      return res.status(409).json({
+        success: false,
+        message: `${provider.fullName || "This provider"} has turned off calls right now. You can still send them a message.`,
+        data: { reason: "calls_disabled" },
+      });
+    }
+
     // 🚫 CLIENT ALREADY-IN-CALL GUARD: prevent starting a second concurrent call
     // while the caller already has an ongoing consultation.
     try {
