@@ -1,4 +1,5 @@
-const { Notification } = require('../models');
+const { Notification, User } = require('../models');
+const mongoose = require('mongoose');
 const { AppError } = require('../middlewares/errorHandler');
 
 // @desc    Get user notifications
@@ -38,9 +39,43 @@ const getNotifications = async (req, res, next) => {
       ],
     });
 
+    // "New follower" notifications: attach the follower's name and photo so the
+    // app can show their picture and open their profile.
+    const followerIds = [
+      ...new Set(
+        notifications
+          .map((n) => n.data && n.data.action === 'follow' && n.data.followerId)
+          .filter((id) => id && mongoose.Types.ObjectId.isValid(String(id)))
+          .map(String)
+      ),
+    ];
+    const followers = followerIds.length
+      ? await User.find({ _id: { $in: followerIds } })
+          .select('fullName profilePhoto isServiceProvider providerVerificationStatus isProfileHidden status')
+          .lean()
+      : [];
+    const followerMap = new Map(followers.map((u) => [String(u._id), u]));
+    const enriched = notifications.map((n) => {
+      const obj = n.toObject ? n.toObject() : n;
+      const u = obj.data && obj.data.action === 'follow' ? followerMap.get(String(obj.data.followerId)) : null;
+      if (u) {
+        obj.actor = {
+          _id: u._id,
+          fullName: u.fullName,
+          profilePhoto: u.profilePhoto || null,
+          // same rules as GET /users/profile/:id
+          canOpenProfile:
+            !u.isProfileHidden &&
+            u.status === 'active' &&
+            (!u.isServiceProvider || u.providerVerificationStatus === 'verified'),
+        };
+      }
+      return obj;
+    });
+
     res.status(200).json({
       success: true,
-      data: notifications,
+      data: enriched,
       unreadCount,
       pagination: {
         page: parseInt(page),
