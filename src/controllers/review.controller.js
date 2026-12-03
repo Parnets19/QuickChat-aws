@@ -93,7 +93,7 @@ const getProviderReviews = async (req, res, next) => {
     }
 
     const reviews = await Review.find(query)
-      .populate('user', 'fullName profilePhoto')
+      .populate('user', 'fullName profilePhoto isServiceProvider providerVerificationStatus isProfileHidden status')
       .populate('consultation', 'type duration')
       .sort({ createdAt: -1 })
       .skip((parseInt(page) - 1) * parseInt(limit))
@@ -105,6 +105,7 @@ const getProviderReviews = async (req, res, next) => {
     const enrichedReviews = await Promise.all(
       reviews.map(async (review) => {
         const obj = review.toObject();
+        if (obj.user && obj.user.fullName !== undefined) obj.user = toPublicPerson(obj.user);
         if (!obj.user && review.user) {
           const guest = await Guest.findById(review.user).select('name');
           if (guest) {
@@ -149,6 +150,17 @@ const getProviderReviews = async (req, res, next) => {
 // @desc    Get reviews given by a guest (as a client)
 // @route   GET /api/reviews/guest/:guestId
 // @access  Public
+// Same rules as GET /users/profile/:id — can this person's profile be opened?
+const toPublicPerson = (u) => ({
+  _id: u._id,
+  fullName: u.fullName,
+  profilePhoto: u.profilePhoto || null,
+  canOpenProfile:
+    !u.isProfileHidden &&
+    u.status === 'active' &&
+    (!u.isServiceProvider || u.providerVerificationStatus === 'verified'),
+});
+
 const getGuestReviews = async (req, res, next) => {
   try {
     const { guestId } = req.params;
@@ -160,7 +172,7 @@ const getGuestReviews = async (req, res, next) => {
     };
 
     const reviews = await Review.find(query)
-      .populate('provider', 'fullName profilePhoto')
+      .populate('provider', 'fullName profilePhoto isServiceProvider providerVerificationStatus isProfileHidden status')
       .populate('consultation', 'type duration')
       .sort({ createdAt: -1 })
       .skip((parseInt(page) - 1) * parseInt(limit))
@@ -170,7 +182,11 @@ const getGuestReviews = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      data: reviews,
+      data: reviews.map((r) => {
+        const obj = r.toObject();
+        if (obj.provider) obj.provider = toPublicPerson(obj.provider);
+        return obj;
+      }),
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),

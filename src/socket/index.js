@@ -125,6 +125,10 @@ const initializeSocket = (io) => {
     socket.join(`user:${userId}`);
     console.log(`User ${userId} joined personal room: user:${userId}`);
 
+    // Live-stream handlers (created early: the call signalling handlers below
+    // use liveSignal() to leave live-stream traffic to liveStreamSocket)
+    const liveStreamHandlers = liveStreamSocket(io);
+    const liveSignal = (data) => liveStreamHandlers.isLiveSignal(socket, data);
     // Handle consultation join with duplicate prevention
     socket.on("consultation:join", async (data) => {
       try {
@@ -899,6 +903,7 @@ const initializeSocket = (io) => {
 
     // UNIFIED WebRTC OFFER HANDLER - Supports both mobile and web formats
     const handleWebRTCOffer = (data, callback) => {
+      if (liveSignal(data)) return; // live stream → handled by liveStreamSocket
       try {
         // Get room info to check if other party is connected
         const room = io.sockets.adapter.rooms.get(
@@ -983,6 +988,7 @@ const initializeSocket = (io) => {
 
     // UNIFIED WebRTC ANSWER HANDLER - Supports both mobile and web formats
     const handleWebRTCAnswer = (data, callback) => {
+      if (liveSignal(data)) return; // live stream → handled by liveStreamSocket
       try {
         const room = io.sockets.adapter.rooms.get(
           `consultation:${data.consultationId}`
@@ -1044,6 +1050,7 @@ const initializeSocket = (io) => {
 
     // UNIFIED WebRTC ICE CANDIDATE HANDLER - Supports both mobile and web formats
     const handleWebRTCIceCandidate = (data, callback) => {
+      if (liveSignal(data)) return; // live stream → handled by liveStreamSocket
       try {
         // CROSS-PLATFORM FIX: Send ICE candidates to both room formats AND both event formats
         const candidateData = {
@@ -1106,6 +1113,7 @@ const initializeSocket = (io) => {
 
     // CRITICAL FIX: Handle ready-to-receive signal from answerer
     socket.on("webrtc:ready-to-receive", (data) => {
+      if (liveSignal(data)) return; // live stream → handled by liveStreamSocket
       try {
         console.log(
           `📢 User ${userId} is ready to receive offers for consultation ${data.consultationId}`
@@ -2209,23 +2217,15 @@ const initializeSocket = (io) => {
     // ===== END SUPPORT CHAT ROOM HANDLERS =====
 
     // ===== LIVE STREAM SOCKET HANDLERS =====
-    const liveStreamHandlers = liveStreamSocket(io);
     socket.on('live-stream:join', (data) => liveStreamHandlers.joinLiveStreamRoom(socket, data));
     socket.on('live-stream:leave', (data) => liveStreamHandlers.leaveLiveStreamRoom(socket, data));
     socket.on('live-stream:message', (data) => liveStreamHandlers.sendLiveStreamMessage(socket, data));
     // Forward WebRTC signaling for live-stream rooms when present
-    socket.on('webrtc:offer', (data) => {
-      if (data && data.liveStreamId) return liveStreamHandlers.handleWebRTCOffer(socket, data);
-    });
-    socket.on('webrtc:answer', (data) => {
-      if (data && data.liveStreamId) return liveStreamHandlers.handleWebRTCAnswer(socket, data);
-    });
-    socket.on('webrtc:ice-candidate', (data) => {
-      if (data && data.liveStreamId) return liveStreamHandlers.handleWebRTCIceCandidate(socket, data);
-    });
-    socket.on('webrtc:ready-to-receive', (data) => {
-      if (data && data.liveStreamId) return liveStreamHandlers.handleReadyToReceive(socket, data);
-    });
+    // (the consultation handlers above skip anything that belongs to a live stream)
+    socket.on('webrtc:offer', (data, callback) => liveStreamHandlers.handleWebRTCOffer(socket, data, callback));
+    socket.on('webrtc:answer', (data) => liveStreamHandlers.handleWebRTCAnswer(socket, data));
+    socket.on('webrtc:ice-candidate', (data) => liveStreamHandlers.handleWebRTCIceCandidate(socket, data));
+    socket.on('webrtc:ready-to-receive', (data) => liveStreamHandlers.handleReadyToReceive(socket, data));
     // ===== END LIVE STREAM SOCKET HANDLERS =====
 
     // Handle disconnect

@@ -107,65 +107,110 @@ module.exports = (io) => {
     }
   };
 
-  // Forward WebRTC signaling events within live-stream rooms
-  const handleWebRTCOffer = (socket, data) => {
+  // ── WebRTC signalling for live streams ──────────────────────────────────
+  // The app's call service sends { consultationId: <liveStreamId>, to, from }.
+  // A live stream is not a Consultation, so the consultation relays drop these.
+  // Here we route them: to the named person when `to` is set, otherwise to the
+  // room — and we always include consultationId so the app accepts them.
+  const streamerCache = new Map(); // liveStreamId → streamer userId
+
+  const resolveLiveId = (socket, data) => {
+    if (!data) return null;
+    if (data.liveStreamId) return String(data.liveStreamId);
+    if (data.consultationId && socket.rooms.has(`live-stream:${data.consultationId}`)) {
+      return String(data.consultationId);
+    }
+    return null;
+  };
+
+  const getStreamerId = async (liveStreamId) => {
+    if (streamerCache.has(liveStreamId)) return streamerCache.get(liveStreamId);
+    const ls = await LiveStream.findById(liveStreamId).select('streamer').lean();
+    const id = ls?.streamer ? String(ls.streamer) : null;
+    if (id) streamerCache.set(liveStreamId, id);
+    return id;
+  };
+
+  const relay = (socket, event, liveStreamId, data, extra) => {
+    const payload = {
+      ...extra,
+      liveStreamId,
+      consultationId: liveStreamId,
+      from: socket.data.userId,
+      to: data.to || null,
+      timestamp: new Date(),
+    };
+    if (data.to) {
+      socket.to(`user:${data.to}`).emit(event, payload);
+    } else {
+      socket.to(`live-stream:${liveStreamId}`).emit(event, payload);
+    }
+  };
+
+  const handleWebRTCOffer = (socket, data, callback) => {
     try {
-      const { liveStreamId, offer } = data;
-      if (!liveStreamId) return;
-      socket.to(`live-stream:${liveStreamId}`).emit('webrtc:offer', {
-        offer,
-        liveStreamId,
-        from: socket.data.userId,
-      });
+      const liveStreamId = resolveLiveId(socket, data);
+      if (!liveStreamId) return false;
+      relay(socket, 'webrtc:offer', liveStreamId, data, { offer: data.offer, type: data.type || 'video' });
+      if (typeof callback === 'function') callback({ success: true });
+      return true;
     } catch (error) {
       console.error('Error forwarding webrtc offer for live stream:', error);
+      if (typeof callback === 'function') callback({ success: false, error: error.message });
+      return true;
     }
   };
 
   const handleWebRTCAnswer = (socket, data) => {
     try {
-      const { liveStreamId, answer } = data;
-      if (!liveStreamId) return;
-      socket.to(`live-stream:${liveStreamId}`).emit('webrtc:answer', {
-        answer,
-        liveStreamId,
-        from: socket.data.userId,
-      });
+      const liveStreamId = resolveLiveId(socket, data);
+      if (!liveStreamId) return false;
+      relay(socket, 'webrtc:answer', liveStreamId, data, { answer: data.answer });
+      return true;
     } catch (error) {
       console.error('Error forwarding webrtc answer for live stream:', error);
+      return true;
     }
   };
 
   const handleWebRTCIceCandidate = (socket, data) => {
     try {
-      const { liveStreamId, candidate } = data;
-      if (!liveStreamId) return;
-      socket.to(`live-stream:${liveStreamId}`).emit('webrtc:ice-candidate', {
-        candidate,
-        liveStreamId,
-        from: socket.data.userId,
-      });
+      const liveStreamId = resolveLiveId(socket, data);
+      if (!liveStreamId) return false;
+      relay(socket, 'webrtc:ice-candidate', liveStreamId, data, { candidate: data.candidate });
+      return true;
     } catch (error) {
       console.error('Error forwarding webrtc ice candidate for live stream:', error);
+      return true;
     }
   };
 
-  const handleReadyToReceive = (socket, data) => {
+  // A viewer is ready → tell only the streamer (other viewers must not offer)
+  const handleReadyToReceive = async (socket, data) => {
     try {
-      const { liveStreamId, role } = data;
-      if (!liveStreamId) return;
-      socket.to(`live-stream:${liveStreamId}`).emit('webrtc:ready-to-receive', {
+      const liveStreamId = resolveLiveId(socket, data);
+      if (!liveStreamId) return false;
+      const streamerId = await getStreamerId(liveStreamId);
+      if (!streamerId || streamerId === String(socket.data.userId)) return true;
+      socket.to(`user:${streamerId}`).emit('webrtc:ready-to-receive', {
         from: socket.data.userId,
+        userId: socket.data.userId,
         liveStreamId,
-        role,
+        consultationId: liveStreamId,
+        role: data.role || 'viewer',
         timestamp: new Date(),
       });
+      return true;
     } catch (error) {
       console.error('Error forwarding ready-to-receive for live stream:', error);
+      return true;
     }
   };
-  
+
+  const isLiveSignal = (socket, data) => !!resolveLiveId(socket, data);
+
   return {
+    isLiveSignal,
     joinLiveStreamRoom,
     leaveLiveStreamRoom,
     sendLiveStreamMessage,
