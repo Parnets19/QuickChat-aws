@@ -1255,17 +1255,23 @@ const searchProviders = async (req, res, next) => {
     }
 
     // General search query - searches across multiple fields
-    if (q) {
-      const searchRegex = new RegExp(q, "i");
+    // Search text is matched literally (characters like "(" or "*" used to
+    // throw and fail the whole request).
+    const searchText = typeof q === "string" ? q.trim().slice(0, 60) : "";
+    const searchRegex = searchText
+      ? new RegExp(searchText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
+      : null;
+    if (searchRegex) {
       query.$or = [
         { fullName: searchRegex },
         { profession: searchRegex },
-        { bio: searchRegex },
-        { skills: { $in: [searchRegex] } },
         { languagesKnown: { $in: [searchRegex] } },
+        { "place.village": searchRegex },
+        { "place.town": searchRegex },
         { "place.city": searchRegex },
         { "place.state": searchRegex },
         { "place.country": searchRegex },
+        { skills: { $in: [searchRegex] } },
       ];
     }
 
@@ -1470,6 +1476,39 @@ const searchProviders = async (req, res, next) => {
           pages: Math.ceil(filteredTotal / parseInt(limit)),
         },
       });
+    } else if (searchRegex) {
+      // ── Text search: most relevant first ────────────────────────────────────
+      // 0 name starts with it · 1 name contains it · 2 profession · 3 language
+      // · 4 place (village/town/city/state/country) · 5 skills.
+      // Equal relevance falls back to the chosen sort (name A–Z or rating).
+      const lower = searchText.toLowerCase();
+      const has = v => typeof v === "string" && v.toLowerCase().includes(lower);
+      const rank = p => {
+        const name = (p.fullName || "").toLowerCase();
+        if (name.startsWith(lower)) return 0;
+        if (name.includes(lower)) return 1;
+        if (has(p.profession)) return 2;
+        if ((p.languagesKnown || []).some(has)) return 3;
+        const pl = p.place || {};
+        if ([pl.village, pl.town, pl.city, pl.state, pl.country].some(has)) return 4;
+        return 5;
+      };
+      const weighted = p => {
+        const avg = p.rating?.average || 0;
+        const n = p.rating?.count || 0;
+        return n > 0 ? (5 * 3.5 + avg * n) / (5 + n) : 0;
+      };
+      const tieBreak = (a, b) =>
+        sortBy === "name_asc"
+          ? (a.fullName || "").localeCompare(b.fullName || "")
+          : weighted(b) - weighted(a) || (b.rating?.count || 0) - (a.rating?.count || 0);
+      const allMatching = await User.find(query)
+        .select('-wallet -earnings -bankDetails -password')
+        .populate('serviceCategories')
+        .limit(1000); // cap to avoid memory issues
+      allMatching.sort((a, b) => rank(a) - rank(b) || tieBreak(a, b));
+      const startIdx = (parseInt(page) - 1) * parseInt(limit);
+      providers = allMatching.slice(startIdx, startIdx + parseInt(limit));
     } else if (sortBy === 'rating') {
       // ── Rating: rank by stars AND by how many people rated ──────────────────
       // Weighted score = (PRIOR_COUNT × PRIOR_MEAN + average × reviews) / (PRIOR_COUNT + reviews)
