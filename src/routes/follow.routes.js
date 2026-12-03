@@ -6,6 +6,8 @@ const {
   getFollowStatus,
   getFollowing,
   getBulkFollowStatus,
+  getUserFollowers,
+  getUserFollowing,
 } = require('../controllers/follow.controller');
 
 const router = express.Router();
@@ -18,5 +20,7 @@ router.get('/following', getFollowing);
 router.post('/:id', followUser);
 router.delete('/:id', unfollowUser);
 router.get('/:id/status', getFollowStatus);
+router.get('/:id/followers', getUserFollowers);
+router.get('/:id/following', getUserFollowing);
 
 module.exports = router;

@@ -39,12 +39,15 @@ const getNotifications = async (req, res, next) => {
       ],
     });
 
-    // "New follower" notifications: attach the follower's name and photo so the
-    // app can show their picture and open their profile.
+    // Follow / like / comment / share notifications: attach the person's name and
+    // photo so the app can show their picture and open their profile.
+    const ACTOR_ACTIONS = ['follow', 'like', 'comment', 'share'];
+    const actorIdOf = (n) =>
+      n.data && ACTOR_ACTIONS.includes(n.data.action) ? n.data.actorId || n.data.followerId : null;
     const followerIds = [
       ...new Set(
         notifications
-          .map((n) => n.data && n.data.action === 'follow' && n.data.followerId)
+          .map(actorIdOf)
           .filter((id) => id && mongoose.Types.ObjectId.isValid(String(id)))
           .map(String)
       ),
@@ -57,7 +60,8 @@ const getNotifications = async (req, res, next) => {
     const followerMap = new Map(followers.map((u) => [String(u._id), u]));
     const enriched = notifications.map((n) => {
       const obj = n.toObject ? n.toObject() : n;
-      const u = obj.data && obj.data.action === 'follow' ? followerMap.get(String(obj.data.followerId)) : null;
+      const id = actorIdOf(obj);
+      const u = id ? followerMap.get(String(id)) : null;
       if (u) {
         obj.actor = {
           _id: u._id,

@@ -310,7 +310,7 @@ const toggleLikeReel = async (req, res, next) => {
           title: '❤️ New Like',
           message: `${liker?.fullName || 'Someone'} liked your reel`,
           type: 'system',
-          data: { reelId, action: 'like' },
+          data: { reelId, action: 'like', actorId: String(userId) },
           sendPush: true,
         }).catch(err => console.error('Like notification error:', err));
       }
@@ -356,7 +356,7 @@ const toggleLikeReel = async (req, res, next) => {
         title: '❤️ New Like',
         message: `${liker?.fullName || 'Someone'} liked your reel`,
         type: 'system',
-        data: { reelId, action: 'like' },
+        data: { reelId, action: 'like', actorId: String(userId) },
         sendPush: true,
       }).catch(err => console.error('Like notification error:', err));
     }
@@ -413,7 +413,7 @@ const addComment = async (req, res, next) => {
           title: '💬 New Comment',
           message: `${commenter?.fullName || 'Someone'} commented: "${text.substring(0, 50)}${text.length > 50 ? '...' : ''}"`,
           type: 'system',
-          data: { reelId, action: 'comment' },
+          data: { reelId, action: 'comment', actorId: String(userId) },
           sendPush: true,
         }).catch(err => console.error('Comment notification error:', err));
 
@@ -448,7 +448,7 @@ const addComment = async (req, res, next) => {
         title: '💬 New Comment',
         message: `${commenter?.fullName || 'Someone'} commented: "${text.substring(0, 50)}${text.length > 50 ? '...' : ''}"`,
         type: 'system',
-        data: { reelId, action: 'comment' },
+        data: { reelId, action: 'comment', actorId: String(userId) },
         sendPush: true,
       }).catch(err => console.error('Comment notification error:', err));
     }
@@ -612,7 +612,7 @@ const incrementReelShares = async (req, res, next) => {
           title: '🔗 Reel Shared',
           message: `${sharer?.fullName || 'Someone'} shared your reel`,
           type: 'system',
-          data: { reelId, action: 'share' },
+          data: { reelId, action: 'share', actorId: String(req.user._id) },
           sendPush: true,
         }).catch(err => console.error('Share notification error:', err));
       }
@@ -637,7 +637,7 @@ const incrementReelShares = async (req, res, next) => {
         title: '🔗 Reel Shared',
         message: `${sharer?.fullName || 'Someone'} shared your reel`,
         type: 'system',
-        data: { reelId, action: 'share' },
+        data: { reelId, action: 'share', actorId: String(req.user._id) },
         sendPush: true,
       }).catch(err => console.error('Share notification error:', err));
     }

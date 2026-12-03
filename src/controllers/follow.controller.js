@@ -82,11 +82,17 @@ const getFollowStatus = async (req, res, next) => {
       (id) => id.toString() === currentId.toString()
     );
 
+    // Count only followers whose accounts still exist (deleted accounts can be
+    // left behind in the array), so the number matches the Followers list.
+    const followersCount = await User.countDocuments({
+      _id: { $in: target.followers },
+      isDeleted: { $ne: true },
+    });
     res.status(200).json({
       success: true,
       data: {
         following,
-        followersCount: target.followers.length,
+        followersCount,
       },
     });
   } catch (error) {
@@ -139,4 +145,52 @@ const getBulkFollowStatus = async (req, res, next) => {
   }
 };
 
-module.exports = { followUser, unfollowUser, getFollowStatus, getFollowing, getBulkFollowStatus };
+// @desc    List a user's followers or the people they follow
+// @route   GET /api/follow/:id/followers
+// @route   GET /api/follow/:id/following
+// @access  Private
+const listFollows = (field) => async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!require('mongoose').Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid user id' });
+    }
+    const user = await User.findById(id)
+      .select(field)
+      .populate(
+        field,
+        '_id fullName profilePhoto profession isServiceProvider providerVerificationStatus isProfileHidden status isDeleted'
+      )
+      .lean();
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+
+    const people = (user[field] || [])
+      .filter((u) => u && !u.isDeleted)
+      .map((u) => ({
+        _id: u._id,
+        fullName: u.fullName,
+        profilePhoto: u.profilePhoto || null,
+        profession: u.profession || null,
+        // same rules as GET /users/profile/:id
+        canOpenProfile:
+          !u.isProfileHidden &&
+          u.status === 'active' &&
+          (!u.isServiceProvider || u.providerVerificationStatus === 'verified'),
+      }));
+    res.status(200).json({ success: true, data: people, count: people.length });
+  } catch (error) {
+    next(error);
+  }
+};
+const getUserFollowers = listFollows('followers');
+const getUserFollowing = listFollows('following');
+
+module.exports = {
+  followUser,
+  unfollowUser,
+  getFollowStatus,
+  getFollowing,
+  getBulkFollowStatus,
+  getUserFollowers,
+  getUserFollowing,
+};
