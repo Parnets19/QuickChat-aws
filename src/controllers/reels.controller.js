@@ -462,6 +462,18 @@ const addComment = async (req, res, next) => {
 // @desc    Get comments for a reel
 // @route   GET /api/reels/:id/comments
 // @access  Public
+// Commenter info for the app: photo + name, and whether tapping the name may
+// open their profile (same rules as GET /users/profile/:id).
+const publicCommenter = u => ({
+  _id: u._id,
+  fullName: u.fullName,
+  profilePhoto: u.profilePhoto || null,
+  canOpenProfile:
+    !u.isProfileHidden &&
+    u.status === 'active' &&
+    (!u.isServiceProvider || u.providerVerificationStatus === 'verified'),
+});
+
 const getReelComments = async (req, res, next) => {
   try {
     const reelId = req.params.id;
@@ -492,9 +504,9 @@ const getReelComments = async (req, res, next) => {
       // Populate user info for comments
       const comments = targetArray[sourceIndex].comments || [];
       const userIds = comments.map(c => c.user);
-      const users = await User.find({ _id: { $in: userIds } }, '_id fullName profilePhoto');
+      const users = await User.find({ _id: { $in: userIds } }, '_id fullName profilePhoto isServiceProvider providerVerificationStatus isProfileHidden status').lean();
       const userMap = {};
-      users.forEach(u => userMap[u._id.toString()] = u);
+      users.forEach(u => userMap[u._id.toString()] = publicCommenter(u));
 
       const populatedComments = comments.map((c, i) => {
         // Handle both Mongoose subdocuments and plain objects
@@ -512,8 +524,14 @@ const getReelComments = async (req, res, next) => {
     }
 
     // Handle regular reel
-    const comments = await ReelComment.find({ reel: reelId }).populate('user', '_id fullName profilePhoto').sort({ createdAt: -1 });
-    res.status(200).json({ success: true, data: comments });
+    const comments = await ReelComment.find({ reel: reelId })
+      .populate('user', '_id fullName profilePhoto isServiceProvider providerVerificationStatus isProfileHidden status')
+      .sort({ createdAt: -1 })
+      .lean();
+    res.status(200).json({
+      success: true,
+      data: comments.map(c => ({ ...c, user: c.user ? publicCommenter(c.user) : { fullName: 'Anonymous' } })),
+    });
   } catch (error) {
     next(error);
   }
