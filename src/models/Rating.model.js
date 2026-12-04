@@ -54,5 +54,7 @@ const RatingSchema = new mongoose.Schema(
 RatingSchema.index({ provider: 1, createdAt: -1 });
 RatingSchema.index({ consultation: 1 });
 RatingSchema.index({ user: 1 });
+// One rating per person per call (also stops a double-tap creating two)
+RatingSchema.index({ consultation: 1, user: 1 }, { unique: true });
 
 module.exports = mongoose.model('Rating', RatingSchema);

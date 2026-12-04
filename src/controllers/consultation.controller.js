@@ -1227,8 +1227,26 @@ const submitRating = async (req, res, next) => {
       );
     }
 
-    // REMOVED: Status check - allow rating regardless of consultation status
-    // REMOVED: Duplicate rating check - allow multiple ratings
+    // Only calls that really happened can be rated: not pending, cancelled,
+    // missed or unanswered — and an audio/video call must have connected
+    // (WebRTC connected, or some duration/charge recorded).
+    const NOT_HAPPENED = ["pending", "cancelled", "missed", "no_answer"];
+    const callHappened =
+      !NOT_HAPPENED.includes(consultation.status) &&
+      (consultation.type === "chat" ||
+        !!consultation.webrtcConnectedAt ||
+        (consultation.duration || 0) > 0 ||
+        (consultation.totalAmount || 0) > 0);
+    if (!callHappened) {
+      return next(new AppError("This call didn't connect, so it can't be rated.", 400));
+    }
+
+    // One rating per person per call
+    const raterId = req.user?.isGuest ? req.user.id : req.user?._id;
+    const alreadyRated = await Rating.exists({ consultation: consultationId, user: raterId });
+    if (alreadyRated) {
+      return next(new AppError("You have already rated this call.", 409));
+    }
 
     // Determine who is being rated
     const ratedUserId = isProvider ? consultation.user : consultation.provider;
@@ -1241,8 +1259,10 @@ const submitRating = async (req, res, next) => {
       isClient,
     });
 
-    // Create rating
-    const rating = await Rating.create({
+    // Create rating (the unique index catches two submits arriving together)
+    let rating;
+    try {
+    rating = await Rating.create({
       consultation: consultationId,
       provider: consultation.provider,
       user: req.user?.isGuest ? req.user.id : req.user?._id,
@@ -1256,6 +1276,12 @@ const submitRating = async (req, res, next) => {
       tags: tags || [],
       isAnonymous: isAnonymous || false,
     });
+    } catch (createErr) {
+      if (createErr && createErr.code === 11000) {
+        return next(new AppError("You have already rated this call.", 409));
+      }
+      throw createErr;
+    }
 
     console.log('✅ Rating created successfully:', rating._id);
 
@@ -1346,13 +1372,18 @@ const getProviderRatings = async (req, res, next) => {
     const { page = 1, limit = 10 } = req.query;
     const providerId = req.params.providerId;
 
-    const ratings = await Rating.find({ provider: providerId })
+    // Only ratings this person RECEIVED as the provider. A Rating's `provider`
+    // field is the call's provider even when the provider is the one rating the
+    // client (ratedUserType "client") — those used to show on the provider's own
+    // profile as if they had reviewed themselves.
+    const receivedQuery = { provider: providerId, ratedUserType: { $ne: "client" } };
+    const ratings = await Rating.find(receivedQuery)
       .populate("consultation", "type createdAt")
       .sort({ createdAt: -1 })
       .skip((parseInt(page) - 1) * parseInt(limit))
       .limit(parseInt(limit));
 
-    const total = await Rating.countDocuments({ provider: providerId });
+    const total = await Rating.countDocuments(receivedQuery);
 
     // Get provider rating summary
     const provider = await User.findById(providerId).select("rating");
