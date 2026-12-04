@@ -26,25 +26,8 @@ const withReelCategory = (items) =>
       )
     : items;
 
-// "Related Category" options shown in Step 2 of registration (must match the app)
-const PROFESSION_CATEGORIES = [
-  "Health",
-  "Religious / Devotional",
-  "Entertainment",
-  "Singing",
-  "Education",
-  "Technology / AI",
-  "Career Discussion",
-  "Motivation",
-  "Food / Cooking",
-  "Travel",
-  "Business",
-  "Finance",
-  "Relationship / Family",
-  "Village / Agriculture",
-  "Sports / Cricket",
-  "Others",
-];
+// "Related Category" options — one shared list (also used by Edit Profile)
+const { cleanProfessionCategory } = require('../utils/professionCategories');
 
 // ── Referral code generator ───────────────────────────────────────────────────
 // Produces an 8-character uppercase alphanumeric code, e.g. "JOHN4X2K".
@@ -269,16 +252,10 @@ const register = async (req, res, next) => {
     let cleanCategory = null;
     let cleanCategoryOther = null;
     if (professionCategory) {
-      if (!PROFESSION_CATEGORIES.includes(professionCategory)) {
-        return next(new AppError("Please choose a valid Related Category.", 400));
-      }
-      cleanCategory = professionCategory;
-      if (professionCategory === "Others") {
-        cleanCategoryOther = String(professionCategoryOther || "").trim().slice(0, 60);
-        if (!cleanCategoryOther) {
-          return next(new AppError("Please specify your category.", 400));
-        }
-      }
+      const cat = cleanProfessionCategory(professionCategory, professionCategoryOther);
+      if (cat.error) return next(new AppError(cat.error, 400));
+      cleanCategory = cat.category;
+      cleanCategoryOther = cat.other;
     }
 
 

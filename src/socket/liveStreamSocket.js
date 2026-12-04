@@ -2,12 +2,41 @@
 const { LiveStream, User } = require('../models');
 
 module.exports = (io) => {
+  // Real number of people watching: distinct users in the room, not counting
+  // the host or admin monitors. Repeated joins from one phone count once.
+  const countViewers = (liveStreamId, streamerId) => {
+    const room = io.sockets.adapter.rooms.get(`live-stream:${liveStreamId}`);
+    if (!room) return 0;
+    const ids = new Set();
+    for (const socketId of room) {
+      const s = io.sockets.sockets.get(socketId);
+      const uid = s?.data?.userId;
+      if (!uid) continue;
+      if (streamerId && String(uid) === String(streamerId)) continue;
+      if (s?.data?.user?.isAdminAccount === true) continue;
+      ids.add(String(uid));
+    }
+    return ids.size;
+  };
+  const streamerOf = (liveStream) =>
+    liveStream ? String(liveStream.streamer?._id || liveStream.streamer) : null;
+  // Tell everyone in the live (host included) the exact count
+  const broadcastViewerCount = (liveStreamId, streamerId) => {
+    const viewerCount = countViewers(liveStreamId, streamerId);
+    io.to(`live-stream:${liveStreamId}`).emit('live-stream:viewer-count', {
+      liveStreamId: String(liveStreamId),
+      viewerCount,
+    });
+    return viewerCount;
+  };
+
   // Live stream socket handlers
   const joinLiveStreamRoom = async (socket, data) => {
     try {
       const { liveStreamId } = data;
       const userId = socket.data.userId;
       
+      const alreadyInRoom = socket.rooms.has(`live-stream:${liveStreamId}`);
       socket.join(`live-stream:${liveStreamId}`);
       console.log(`User ${userId} joined live stream room ${liveStreamId}`);
 
@@ -21,31 +50,41 @@ module.exports = (io) => {
         return;
       }
       
-      // Check if user is already in the viewers list
-      const existingViewerIndex = liveStream.viewers.findIndex(viewer => viewer.user.toString() === userId.toString());
-      
-      if (existingViewerIndex === -1) {
-        // Add the user as a new viewer
-        liveStream.viewers.push({
-          user: userId,
-          joinedAt: new Date(),
-        });
-      } else {
-        // If the user was a viewer who left, rejoin them
-        liveStream.viewers[existingViewerIndex].leftAt = null;
+      const streamerId = streamerOf(liveStream);
+      const isStreamer = streamerId === String(userId);
+      // Record the viewer (the host is never a viewer). Done as single atomic
+      // updates: a phone often sends 'join' several times at once, and the old
+      // read-push-save created one viewer record per join — and billing runs
+      // per record, so the same person could be charged several times.
+      // Normally POST /live-streams/:id/join has already created the record.
+      if (!isStreamer) {
+        const added = await LiveStream.updateOne(
+          { _id: liveStream._id, 'viewers.user': { $ne: userId } },
+          { $push: { viewers: { user: userId, joinedAt: new Date() } } }
+        );
+        if (!added.modifiedCount) {
+          // Already a viewer (e.g. coming back) — just mark as watching again
+          await LiveStream.updateOne(
+            { _id: liveStream._id, 'viewers.user': userId },
+            { $set: { 'viewers.$.leftAt': null } }
+          );
+        }
       }
+      const freshStream = (await LiveStream.findById(liveStream._id)) || liveStream;
       
-      await liveStream.save();
-      
-      // Notify everyone in the room that a user joined
-      socket.to(`live-stream:${liveStreamId}`).emit('live-stream:viewer-joined', {
-        userId,
-        user: socket.data.user,
-      });
-      
+      const viewerCount = broadcastViewerCount(liveStreamId, streamerId);
+      // Notify the room once per real new viewer (not on repeat joins, not the host)
+      if (!isStreamer && !alreadyInRoom) {
+        socket.to(`live-stream:${liveStreamId}`).emit('live-stream:viewer-joined', {
+          userId,
+          user: socket.data.user,
+          viewerCount,
+        });
+      }
       socket.emit('live-stream:joined', {
         liveStreamId,
-        liveStream,
+        liveStream: freshStream,
+        viewerCount,
       });
 
     } catch (error) {
@@ -76,10 +115,13 @@ module.exports = (io) => {
         await liveStream.save();
       }
       
-      // Notify everyone in the room
+      // Notify everyone in the room, with the exact count
+      const viewerCount = countViewers(liveStreamId, streamerOf(liveStream));
       socket.to(`live-stream:${liveStreamId}`).emit('live-stream:viewer-left', {
         userId,
+        viewerCount,
       });
+      broadcastViewerCount(liveStreamId, streamerOf(liveStream));
       
       socket.emit('live-stream:left', {
         liveStreamId,
@@ -104,6 +146,41 @@ module.exports = (io) => {
       });
     } catch (error) {
       console.error('Error sending live stream message:', error);
+    }
+  };
+
+  // ── Reactions (hearts / emojis) ─────────────────────────────────────────
+  // Relayed to everyone else in the live (host + viewers). Only short emoji
+  // strings are accepted (no text), only from sockets inside the room, and at
+  // most REACTION_MAX per second per socket so nobody can flood the room.
+  const REACTION_MAX = 8;
+  const isEmoji = (value) =>
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 16 &&
+    /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}]/u.test(value) &&
+    !/[\p{L}\p{N}]/u.test(value.replace(/[\u{1F1E6}-\u{1F1FF}]/gu, ''));
+
+  const sendLiveStreamReaction = (socket, data) => {
+    try {
+      const liveStreamId = data && data.liveStreamId ? String(data.liveStreamId) : null;
+      if (!liveStreamId || !socket.rooms.has(`live-stream:${liveStreamId}`)) return;
+      if (!isEmoji(data.emoji)) return;
+
+      const now = Date.now();
+      const recent = (socket.data.reactionTimes || []).filter((t) => now - t < 1000);
+      if (recent.length >= REACTION_MAX) return;
+      recent.push(now);
+      socket.data.reactionTimes = recent;
+
+      socket.to(`live-stream:${liveStreamId}`).emit('live-stream:reaction', {
+        liveStreamId,
+        userId: socket.data.userId,
+        emoji: data.emoji,
+        timestamp: now,
+      });
+    } catch (error) {
+      console.error('Error relaying live stream reaction:', error);
     }
   };
 
@@ -211,9 +288,11 @@ module.exports = (io) => {
 
   return {
     isLiveSignal,
+    broadcastViewerCount,
     joinLiveStreamRoom,
     leaveLiveStreamRoom,
     sendLiveStreamMessage,
+    sendLiveStreamReaction,
     handleWebRTCOffer,
     handleWebRTCAnswer,
     handleWebRTCIceCandidate,

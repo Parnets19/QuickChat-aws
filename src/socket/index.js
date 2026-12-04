@@ -2220,6 +2220,7 @@ const initializeSocket = (io) => {
     socket.on('live-stream:join', (data) => liveStreamHandlers.joinLiveStreamRoom(socket, data));
     socket.on('live-stream:leave', (data) => liveStreamHandlers.leaveLiveStreamRoom(socket, data));
     socket.on('live-stream:message', (data) => liveStreamHandlers.sendLiveStreamMessage(socket, data));
+    socket.on('live-stream:reaction', (data) => liveStreamHandlers.sendLiveStreamReaction(socket, data));
     // Forward WebRTC signaling for live-stream rooms when present
     // (the consultation handlers above skip anything that belongs to a live stream)
     socket.on('webrtc:offer', (data, callback) => liveStreamHandlers.handleWebRTCOffer(socket, data, callback));
@@ -2229,6 +2230,25 @@ const initializeSocket = (io) => {
     // ===== END LIVE STREAM SOCKET HANDLERS =====
 
     // Handle disconnect
+    // A phone that drops off (app closed, network lost) leaves its live rooms
+    // without a 'leave' — recount those lives once it is gone.
+    socket.on("disconnecting", () => {
+      const liveIds = [...socket.rooms]
+        .filter((r) => typeof r === "string" && r.startsWith("live-stream:"))
+        .map((r) => r.slice("live-stream:".length));
+      if (liveIds.length === 0) return;
+      setImmediate(async () => {
+        const { LiveStream } = require("../models");
+        for (const id of liveIds) {
+          try {
+            const ls = await LiveStream.findById(id).select("streamer").lean();
+            if (ls) liveStreamHandlers.broadcastViewerCount(id, String(ls.streamer));
+          } catch (e) {
+            console.error("viewer recount on disconnect failed:", e.message);
+          }
+        }
+      });
+    });
     socket.on("disconnect", () => {
       logger.info(`User disconnected: ${userId}`);
 

@@ -151,6 +151,17 @@ const updateProfile = async (req, res, next) => {
       }
     });
 
+    // "My Professional Category" — validated against the same list as registration
+    if (req.body.professionCategory !== undefined && req.body.professionCategory !== null && req.body.professionCategory !== '') {
+      const { cleanProfessionCategory } = require('../utils/professionCategories');
+      const cat = cleanProfessionCategory(req.body.professionCategory, req.body.professionCategoryOther);
+      if (cat.error) {
+        return res.status(400).json({ success: false, message: cat.error });
+      }
+      updateData.professionCategory = cat.category;
+      updateData.professionCategoryOther = cat.other;
+    }
+
     // Fetch old data BEFORE update for audit log
     const oldUser = await User.findById(req.user?._id).lean();
 
