@@ -33,7 +33,27 @@ const setCallTerminationTimer = async (consultationId, maxDurationSeconds, userB
     ratePerMinute,
   });
 
-  const timerId = setTimeout(async () => {
+  // Node timers can't wait longer than 2^31-1 ms (~24.8 days). A larger delay
+  // (e.g. a ₹100000 wallet at ₹1/min = 100000 min) overflows and Node fires it
+  // after 1 ms — which ended calls instantly as "insufficient funds". Wait in
+  // chunks of at most MAX_TIMER_MS and re-arm until the real end time.
+  const MAX_TIMER_MS = 2147483647;
+  const endsAt = Date.now() + Math.max(0, Number(maxDurationSeconds) || 0) * 1000;
+  const armTimer = (callback) => {
+    const remainingMs = Math.max(0, endsAt - Date.now());
+    const id = setTimeout(() => {
+      if (endsAt - Date.now() > 100) {
+        // Not the real end yet: wait again (only if this timer wasn't cancelled)
+        if (activeCallTimers.get(consultationId) === id) armTimer(callback);
+        return;
+      }
+      callback();
+    }, Math.min(remainingMs, MAX_TIMER_MS));
+    activeCallTimers.set(consultationId, id);
+    return id;
+  };
+
+  const timerId = armTimer(async () => {
     try {
       console.log(`⏰ TIMER FIRED: Auto-terminating consultation ${consultationId} (max duration reached)`);
       
@@ -71,7 +91,7 @@ const setCallTerminationTimer = async (consultationId, maxDurationSeconds, userB
       console.error(`❌ Error in call termination timer for ${consultationId}:`, error);
       activeCallTimers.delete(consultationId);
     }
-  }, maxDurationSeconds * 1000);
+  });
 
   activeCallTimers.set(consultationId, timerId);
 };
