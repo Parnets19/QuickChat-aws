@@ -1,3 +1,4 @@
+const { walletSplit } = require('../utils/walletBalance');
 const { User, Guest, Transaction, Withdrawal, Consultation } = require('../models');
 const { createNotification } = require('../utils/notifications');
 const {
@@ -1220,15 +1221,18 @@ const processWithdrawal = async (req, res) => {
     // Deduct amount from user wallet
     const UserModel = withdrawal.userType === 'User' ? User : Guest;
     const user = await UserModel.findById(withdrawal.user._id);
-    
-    if (user.wallet < withdrawal.amount) {
+    // Referral credit can't be paid out: only the rest of the wallet counts
+    const { withdrawableBase, referralCredit } = walletSplit(user);
+    if (withdrawableBase < withdrawal.amount) {
       return res.status(400).json({
         success: false,
-        message: 'User has insufficient balance for this withdrawal'
+        message: referralCredit > 0
+          ? `User has insufficient withdrawable balance (₹${withdrawableBase}; ₹${referralCredit} is referral credit, not withdrawable)`
+          : 'User has insufficient balance for this withdrawal'
       });
     }
-
-    // Update user wallet
+    // Update user wallet (a withdrawal never uses referral credit)
+    user.$locals.isWithdrawal = true;
     user.wallet -= withdrawal.amount;
     await user.save();
 

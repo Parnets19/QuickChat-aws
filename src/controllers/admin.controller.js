@@ -752,8 +752,15 @@ const getKycRequests = async (req, res) => {
     // (a user can be pending KYC even if isServiceProvider is still false).
     const filter = {};
 
-    if (status !== 'all') {
-      // A specific status was requested (pending/verified/rejected)
+    if (status === 'pending') {
+      // Pending KYC, plus verified providers whose newly added certificates
+      // are waiting for review
+      filter.$or = [
+        { providerVerificationStatus: 'pending' },
+        { certificateReviewPending: true },
+      ];
+    } else if (status !== 'all') {
+      // A specific status was requested (verified/rejected)
       filter.providerVerificationStatus = status;
     } else {
       // "All" tab: providers + anyone with a real verification status set
@@ -822,7 +829,7 @@ const getKycRequestById = async (req, res) => {
     const { id } = req.params;
 
     const kycRequest = await User.findById(id)
-      .select('fullName email mobile dateOfBirth gender place profession education hobbies skills languagesKnown bio aadharNumber aadharDocuments professionalCertificate professionalCertificates profilePhoto professionVideo portfolioMedia portfolioLinks serviceCategories consultationModes rates availability bankDetails providerVerificationStatus verificationNotes verifiedAt verifiedBy createdAt updatedAt')
+      .select('fullName email mobile dateOfBirth gender place profession education hobbies skills languagesKnown bio aadharNumber aadharDocuments professionalCertificate professionalCertificates certificateReviewPending profilePhoto professionVideo portfolioMedia portfolioLinks serviceCategories consultationModes rates availability bankDetails providerVerificationStatus verificationNotes verifiedAt verifiedBy createdAt updatedAt')
       .populate('verifiedBy', 'fullName email')
       .populate('serviceCategories')
       .lean();
@@ -859,6 +866,78 @@ const getKycRequestById = async (req, res) => {
       message: 'Failed to fetch KYC request details',
       error: error.message
     });
+  }
+};
+
+// Set the review status of every certificate still 'pending' and clear the
+// queue flag. Matching on 'pending' first keeps this a no-op (and error-free)
+// when there is nothing to review.
+const setPendingCertificatesStatus = async (userId, status, notes) => {
+  const now = new Date();
+  const result = await User.updateOne(
+    { _id: userId, 'professionalCertificates.status': 'pending' },
+    {
+      $set: {
+        'professionalCertificates.$[c].status': status,
+        'professionalCertificates.$[c].reviewedAt': now,
+        'professionalCertificates.$[c].reviewNote': notes || '',
+        certificateReviewPending: false,
+      },
+    },
+    { arrayFilters: [{ 'c.status': 'pending' }] }
+  );
+  // Flag left on with nothing pending (e.g. data edited by hand): clear it
+  await User.updateOne(
+    { _id: userId, certificateReviewPending: true, 'professionalCertificates.status': { $ne: 'pending' } },
+    { $set: { certificateReviewPending: false } }
+  );
+  return result.modifiedCount > 0;
+};
+
+// Approve or reject the certificates a provider added after registration.
+// Only those certificates change; the provider's own KYC status stays as it is.
+// PUT /api/admin/kyc/:id/certificates  { status: 'verified' | 'rejected', notes }
+const reviewKycCertificates = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status, notes } = req.body;
+    if (!['verified', 'rejected'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid status. Must be verified or rejected' });
+    }
+
+    const provider = await User.findById(id).select('_id professionalCertificates');
+    if (!provider) {
+      return res.status(404).json({ success: false, message: 'Provider not found' });
+    }
+    const pendingCount = (provider.professionalCertificates || []).filter(c => c.status === 'pending').length;
+    if (pendingCount === 0) {
+      return res.status(400).json({ success: false, message: 'No certificates are waiting for review' });
+    }
+
+    await setPendingCertificatesStatus(id, status, notes);
+
+    const { createNotification } = require('../utils/notifications');
+    createNotification({
+      userId: id,
+      title: status === 'verified' ? 'Certificate Verified' : 'Certificate Rejected',
+      message: status === 'verified'
+        ? `Your ${pendingCount > 1 ? `${pendingCount} new certificates are` : 'new certificate is'} now verified.`
+        : `Your new certificate${pendingCount > 1 ? 's were' : ' was'} rejected.${notes ? ` Reason: ${notes}` : ''}`,
+      type: 'system',
+      data: { action: 'certificate_review', status },
+      sendPush: true,
+      io: req.io,
+    }).catch(err => console.error('Certificate review notification error:', err));
+
+    const updated = await User.findById(id).select('professionalCertificates certificateReviewPending').lean();
+    res.status(200).json({
+      success: true,
+      message: status === 'verified' ? 'Certificates verified' : 'Certificates rejected',
+      data: updated,
+    });
+  } catch (error) {
+    console.error('Error reviewing certificates:', error);
+    res.status(500).json({ success: false, message: 'Failed to review certificates', error: error.message });
   }
 };
 
@@ -910,6 +989,11 @@ const verifyKycRequest = async (req, res) => {
         success: false,
         message: 'Provider not found'
       });
+    }
+
+    // Approving the whole KYC also approves certificates added while it was open
+    if (status === 'verified') {
+      await setPendingCertificatesStatus(id, 'verified', notes);
     }
 
     // Send notification to provider about verification status
@@ -1664,6 +1748,7 @@ module.exports = {
   getKycRequests,
   getKycRequestById,
   verifyKycRequest,
+  reviewKycCertificates,
   bulkVerifyExistingProviders,
   fixUserRoles,
   getReportsAndBlocks,

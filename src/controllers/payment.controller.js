@@ -1,3 +1,4 @@
+const { walletSplit } = require('../utils/walletBalance');
 const { User, Transaction, Withdrawal } = require('../models');
 const { AppError } = require('../middlewares/errorHandler');
 const phonepeService = require('../utils/phonepe');
@@ -182,8 +183,15 @@ const requestWithdrawal = async (req, res, next) => {
       return next(new AppError('User not found', 404));
     }
 
-    if (user.wallet < amount) {
-      return next(new AppError('Insufficient wallet balance', 400));
+    // Referral credit is not withdrawable
+    const { withdrawableBase, referralCredit } = walletSplit(user);
+    if (withdrawableBase < amount) {
+      return next(new AppError(
+        referralCredit > 0
+          ? `Referral credit (₹${referralCredit}) can only be used for calls. Withdrawable balance: ₹${withdrawableBase}`
+          : 'Insufficient wallet balance',
+        400
+      ));
     }
 
     if (!user.bankDetails) {

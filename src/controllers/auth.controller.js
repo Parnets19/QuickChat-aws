@@ -376,7 +376,7 @@ const register = async (req, res, next) => {
     // uneditable afterwards.
     // Professional certificates: new clients send a list (max 6); older clients
     // send a single one. Store the list, and keep the first as the single field.
-    const MAX_CERTIFICATES = 6;
+    const MAX_CERTIFICATES = require('../utils/certificates').MAX_PROFESSIONAL_CERTIFICATES;
     const certList = (Array.isArray(professionalCertificates) ? professionalCertificates : [])
       .concat(professionalCertificate?.url && !Array.isArray(professionalCertificates) ? [professionalCertificate] : [])
       .filter((c) => c && typeof c.url === "string" && c.url.trim())
@@ -504,14 +504,17 @@ const register = async (req, res, next) => {
         const newBalance  = prevBalance + REFERRAL_BONUS;
 
         // Update referrer wallet atomically
-        await User.findByIdAndUpdate(referrer._id, {
+        // Referral credit goes into the wallet AND promoBalance: it can be
+        // spent on calls (spent first) but never withdrawn. It is not
+        // counted as consultation earnings.
+        const credited = await User.findByIdAndUpdate(referrer._id, {
           $inc: {
             wallet:          REFERRAL_BONUS,
-            earnings:        REFERRAL_BONUS,
+            promoBalance:    REFERRAL_BONUS,
             referralCount:   1,
             referralEarnings: REFERRAL_BONUS,
           },
-        });
+        }, { new: true }).select('wallet promoBalance');
 
         // Record the transaction on the referrer's ledger
         await Transaction.create({
@@ -521,7 +524,7 @@ const register = async (req, res, next) => {
           category:    'bonus',
           amount:      REFERRAL_BONUS,
           balance:     newBalance,
-          description: `Referral bonus — ${fullName} joined using your code`,
+          description: `Referral credit — ${fullName} joined using your code (usable for calls, not withdrawable)`,
           status:      'completed',
           paymentMethod: 'wallet',
           metadata: {
@@ -529,21 +532,44 @@ const register = async (req, res, next) => {
             referredUserName: fullName,
             previousBalance:  prevBalance,
             newBalance,
+            referralCredit:   true,
+            withdrawable:     false,
           },
         });
 
         console.log(`💰 Referral bonus ₹${REFERRAL_BONUS} credited to ${referrer.fullName} (${referrer._id})`);
 
-        // Push an FCM/in-app notification to the referrer if tokens exist
+        // Tell the referrer: saved notification + push, and a live popup if
+        // the app is open (users join the `user:<id>` socket room).
+        const walletNow = credited?.wallet ?? newBalance;
+        const promoNow = credited?.promoBalance ?? REFERRAL_BONUS;
+        const { createNotification } = require('../utils/notifications');
+        createNotification({
+          userId: referrer._id,
+          title: `🎉 ₹${REFERRAL_BONUS} referral credit added`,
+          message: `${fullName} joined using your code. Use it for calls — referral credit can't be withdrawn.`,
+          type: 'wallet',
+          data: {
+            action: 'referral_credit',
+            amount: String(REFERRAL_BONUS),
+            referredUserName: fullName,
+            walletBalance: String(walletNow),
+            referralCredit: String(promoNow),
+          },
+          sendPush: true,
+          io: req.io,
+        }).catch(err => console.error('Referral notification error:', err.message));
         try {
           if (req.io) {
-            req.io.to(`user_${referrer._id}`).emit('wallet:credit', {
-              amount:      REFERRAL_BONUS,
-              description: `Referral bonus — ${fullName} joined!`,
-              newBalance,
+            req.io.to(`user:${referrer._id}`).emit('referral:credited', {
+              amount: REFERRAL_BONUS,
+              referredUserName: fullName,
+              walletBalance: walletNow,
+              referralCredit: promoNow,
+              withdrawable: Math.max(0, walletNow - promoNow),
             });
           }
-        } catch (_) { /* notification failure is non-critical */ }
+        } catch (_) { /* live popup is optional */ }
 
       } catch (bonusErr) {
         // Referral bonus failure must NOT block the new user's registration

@@ -69,19 +69,28 @@ const UserSchema = new mongoose.Schema(
       name: String,
       uploadedAt: Date,
     },
-    // Up to 6 professional certificates uploaded at registration (write-once,
-    // same rules as professionalCertificate). professionalCertificate keeps the
-    // first one so older screens still show it.
+    // Up to 6 professional certificates. professionalCertificate keeps the
+    // first one so older screens still show it. Certificates can't be edited or
+    // deleted by the provider; they can only be added (up to the limit).
+    //   status unset → uploaded at registration, reviewed with the account KYC
+    //   status 'pending' / 'verified' / 'rejected' → added later from the app,
+    //   reviewed on its own by an admin (the provider stays live meanwhile)
     professionalCertificates: {
       type: [
         {
           url: String,
           name: String,
           uploadedAt: Date,
+          status: { type: String, enum: ['pending', 'verified', 'rejected'] },
+          reviewedAt: Date,
+          reviewNote: String,
         },
       ],
       default: undefined,
     },
+    // True while at least one added certificate waits for admin review.
+    // Puts the provider in the admin "Pending KYC" list.
+    certificateReviewPending: { type: Boolean, default: false, index: true },
     profilePhoto: String,
     portfolioMedia: [
       {
@@ -568,6 +577,15 @@ const UserSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // Part of `wallet` that came from referral credits. It can be spent on
+    // calls / live streams / subscriptions (and is spent FIRST), but it can
+    // never be withdrawn. Always 0 <= promoBalance <= wallet. Kept in step by
+    // the save hooks below; withdrawals only use wallet - promoBalance.
+    promoBalance: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
 
     // Account deactivation / deletion fields
     deactivatedAt: { type: Date, default: null },
@@ -632,5 +650,49 @@ UserSchema.methods.generateRefreshToken = function () {
     expiresIn: process.env.JWT_REFRESH_EXPIRE || "90d",
   });
 };
+
+// ── Referral credit is spent first ─────────────────────────────────────────
+// Every wallet debit in the app is "change user.wallet, then save()". These
+// hooks see how much the wallet went down and take that from promoBalance
+// first (referral money is used before added/earned money). Withdrawals set
+// `user.$locals.isWithdrawal = true`: they may only use non-referral money, so
+// they don't reduce promoBalance. The update is one atomic write, so it works
+// even when the user was loaded without the promoBalance field.
+UserSchema.post('init', function () {
+  this.$locals.walletAtLoad = this.wallet;
+});
+UserSchema.pre('save', function (next) {
+  this.$locals.walletSpent = 0;
+  if (!this.isNew && this.isModified('wallet') && typeof this.$locals.walletAtLoad === 'number') {
+    const spent = this.$locals.walletAtLoad - (this.wallet || 0);
+    if (spent > 0) this.$locals.walletSpent = spent;
+  }
+  next();
+});
+UserSchema.post('save', async function (doc) {
+  const spent = doc.$locals.walletSpent || 0;
+  const isWithdrawal = !!doc.$locals.isWithdrawal;
+  doc.$locals.walletAtLoad = doc.wallet;
+  doc.$locals.walletSpent = 0;
+  doc.$locals.isWithdrawal = false;
+  if (spent <= 0) return;
+  try {
+    const reduce = isWithdrawal ? 0 : spent;
+    await doc.constructor.updateOne(
+      { _id: doc._id, promoBalance: { $gt: 0 } },
+      [{
+        $set: {
+          promoBalance: {
+            $round: [{
+              $max: [0, { $min: [{ $subtract: ['$promoBalance', reduce] }, { $max: [0, '$wallet'] }] }],
+            }, 2],
+          },
+        },
+      }]
+    );
+  } catch (err) {
+    console.error('promoBalance update failed:', err.message);
+  }
+});
 
 module.exports = mongoose.model("User", UserSchema);

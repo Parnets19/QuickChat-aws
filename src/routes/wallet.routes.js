@@ -2,6 +2,7 @@ const express = require("express");
 const { protect } = require("../middlewares/auth");
 const { User, Guest, Transaction } = require("../models");
 
+const { walletSplit } = require("../utils/walletBalance");
 const router = express.Router();
 
 // GET /api/wallet/balance - Get current wallet balance
@@ -21,7 +22,7 @@ router.get("/balance", protect, async (req, res) => {
       user = await Guest.findById(userId).select("wallet name");
     } else {
       user = await User.findById(userId).select(
-        "wallet fullName totalSpent earnings"
+        "wallet promoBalance fullName totalSpent earnings"
       );
     }
 
@@ -47,6 +48,9 @@ router.get("/balance", protect, async (req, res) => {
       success: true,
       data: {
         walletBalance,
+        // Breakdown: referral credit (calls only) + withdrawable money
+        referralCredit: walletSplit(user).referralCredit,
+        withdrawableBalance: walletSplit(user).withdrawableBase,
         totalSpent: user.totalSpent || 0,
         earnings: user.earnings || 0,
         userName,

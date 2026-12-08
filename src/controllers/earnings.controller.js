@@ -1,3 +1,4 @@
+const { walletSplit } = require("../utils/walletBalance");
 const {
   User,
   Guest,
@@ -707,27 +708,30 @@ const requestWithdrawal = async (req, res) => {
       });
     }
 
-    // For regular users (providers), apply 75% withdrawal policy
-    let maxWithdrawableAmount = user.wallet;
+    // Referral credit can be spent but never withdrawn: limits apply only to
+    // the rest of the wallet (added + earned money).
+    const split = walletSplit(user);
+    let maxWithdrawableAmount = split.withdrawableBase;
     let minimumBalance = 0;
-
     if (!isGuest) {
-      // Providers can only withdraw 75% of their wallet balance
-      maxWithdrawableAmount = Math.floor(user.wallet * 0.75);
+      // Providers can only withdraw 75% of their withdrawable money
+      maxWithdrawableAmount = Math.floor(split.withdrawableBase * 0.75);
       minimumBalance = user.wallet - maxWithdrawableAmount;
-
-      if (amount > maxWithdrawableAmount) {
-        return res.status(400).json({
-          success: false,
-          message: `You can only withdraw up to 75% of your wallet balance. Maximum withdrawable amount: ₹${maxWithdrawableAmount}`,
-          data: {
-            currentBalance: user.wallet,
-            maxWithdrawable: maxWithdrawableAmount,
-            minimumBalance,
-            requestedAmount: amount,
-          },
-        });
-      }
+    }
+    if (amount > maxWithdrawableAmount) {
+      return res.status(400).json({
+        success: false,
+        message: split.referralCredit > 0
+          ? `Referral credit (₹${split.referralCredit}) can only be used for calls, not withdrawn. Maximum withdrawable amount: ₹${maxWithdrawableAmount}`
+          : `You can only withdraw up to 75% of your wallet balance. Maximum withdrawable amount: ₹${maxWithdrawableAmount}`,
+        data: {
+          currentBalance: user.wallet,
+          referralCredit: split.referralCredit,
+          maxWithdrawable: maxWithdrawableAmount,
+          minimumBalance,
+          requestedAmount: amount,
+        },
+      });
     }
 
     // Validate bank details
@@ -784,6 +788,7 @@ const requestWithdrawal = async (req, res) => {
       }
     );
 
+    user.$locals.isWithdrawal = true; // doesn't use referral credit
     user.wallet -= amount;
 
     // 🛡️ SAFETY CHECK: Ensure wallet never goes negative
@@ -1387,7 +1392,7 @@ const getWithdrawalLimits = async (req, res) => {
     if (isGuest) {
       user = await Guest.findById(userId).select("wallet");
     } else {
-      user = await User.findById(userId).select("wallet");
+      user = await User.findById(userId).select("wallet promoBalance");
     }
 
     if (!user) {
@@ -1397,8 +1402,9 @@ const getWithdrawalLimits = async (req, res) => {
       });
     }
 
-    // Calculate withdrawal limits
+    // Calculate withdrawal limits (referral credit is never withdrawable)
     const currentBalance = user.wallet || 0;
+    const { referralCredit, withdrawableBase } = walletSplit(user);
     let maxWithdrawable,
       minimumBalance,
       withdrawalPercentage,
@@ -1407,14 +1413,14 @@ const getWithdrawalLimits = async (req, res) => {
 
     if (isGuest) {
       // Guests can withdraw 100% of their balance
-      maxWithdrawable = currentBalance;
+      maxWithdrawable = withdrawableBase;
       minimumBalance = 0;
       withdrawalPercentage = 100;
       retentionPercentage = 0;
       policy = "Guests can withdraw their full wallet balance.";
     } else {
       // Providers can only withdraw 75% (25% retention policy)
-      maxWithdrawable = Math.floor(currentBalance * 0.75);
+      maxWithdrawable = Math.floor(withdrawableBase * 0.75);
       minimumBalance = currentBalance - maxWithdrawable;
       withdrawalPercentage = 75;
       retentionPercentage = 25;
@@ -1435,11 +1441,15 @@ const getWithdrawalLimits = async (req, res) => {
       success: true,
       data: {
         currentBalance,
+        referralCredit,
+        withdrawableBase,
         maxWithdrawable,
         minimumBalance,
         withdrawalPercentage,
         retentionPercentage,
-        policy,
+        policy: referralCredit > 0
+          ? `${policy} Referral credit (₹${referralCredit}) can only be used for calls and is not withdrawable.`
+          : policy,
         userType: isGuest ? "Guest" : "Provider",
       },
     });

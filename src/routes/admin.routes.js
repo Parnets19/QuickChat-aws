@@ -124,6 +124,8 @@ router.get('/kyc', adminController.getKycRequests);
 router.get('/kyc/export', adminExportController.exportKycRequests);
 router.get('/kyc/:id', adminController.getKycRequestById);
 router.put('/kyc/:id/verify', adminController.verifyKycRequest);
+// Approve / reject certificates a provider added after registration
+router.put('/kyc/:id/certificates', adminController.reviewKycCertificates);
 
 // Bulk operations
 router.post('/bulk-verify-providers', adminController.bulkVerifyExistingProviders);

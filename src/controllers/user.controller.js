@@ -3,6 +3,11 @@ const Notification = require("../models/Notification.model");
 const { AppError } = require("../middlewares/errorHandler");
 const { createAdminNotification } = require("../utils/notifications");
 const { uploadToCloudinary } = require("../utils/cloudinary");
+const {
+  MAX_PROFESSIONAL_CERTIFICATES,
+  getCertificateList,
+  countActiveCertificates,
+} = require("../utils/certificates");
 const fs = require("fs");
 const path = require("path");
 
@@ -363,34 +368,32 @@ const uploadAadhar = async (req, res, next) => {
   }
 };
 
-// @desc    Upload an OPTIONAL professional certificate (doctors, lawyers, etc.)
-// @route   POST /api/upload/professional-certificate  (public, during registration)
-// @route   POST /api/users/upload-professional-certificate  (public, app registration)
-// @route   POST /api/users/professional-certificate  (authenticated, one-time)
-// @access  Public during registration / Private afterwards
+// Professional certificate upload.
 //
-// Write-once by design. When called with an authenticated user who already has a
-// certificate on file the request is rejected, and the field is absent from every
-// profile-update whitelist — so a provider can never change or remove it. Only an
-// admin can clear it.
+// Two callers share this route:
+//   • Registration (public route, no token): upload only and return the URL;
+//     register() stores it with the account and it is reviewed with the KYC.
+//   • A logged-in provider (Edit Profile / Certificates Locker): the certificate
+//     is ADDED to professionalCertificates with status 'pending' and goes to the
+//     admin KYC queue. Existing certificates are never replaced or removed.
+//     Limit: MAX_PROFESSIONAL_CERTIFICATES, rejected ones not counted.
 const uploadProfessionalCertificate = async (req, res, next) => {
   try {
     if (!req.file) {
       return next(new AppError('Please upload your professional certificate', 400));
     }
 
-    // Reject an overwrite before spending a Cloudinary upload on it.
-    if (req.user?._id) {
-      const existing = await User.findById(req.user._id).select(
-        'professionalCertificate'
+    const userId = req.user?._id;
+    const limitMessage = `You can have at most ${MAX_PROFESSIONAL_CERTIFICATES} professional certificates.`;
+
+    // Check the limit before spending a Cloudinary upload on it.
+    if (userId) {
+      const existing = await User.findById(userId).select(
+        'professionalCertificate professionalCertificates'
       );
-      if (existing?.professionalCertificate?.url) {
-        return next(
-          new AppError(
-            'A professional certificate is already on file and cannot be changed. Please contact support.',
-            400
-          )
-        );
+      if (!existing) return next(new AppError('User not found', 404));
+      if (countActiveCertificates(getCertificateList(existing)) >= MAX_PROFESSIONAL_CERTIFICATES) {
+        return next(new AppError(limitMessage, 400));
       }
     }
 
@@ -405,32 +408,98 @@ const uploadProfessionalCertificate = async (req, res, next) => {
       );
     }
 
-    const professionalCertificate = {
-      url: result.url,
-      name: req.file.originalname || '',
-      uploadedAt: new Date(),
-    };
+    const uploadedAt = new Date();
+    const name = req.file.originalname || '';
 
-    // Persist immediately when authenticated. During registration there is no
-    // token yet, so we just hand the URL back and register() stores it.
-    let saved = null;
-    if (req.user?._id) {
-      const user = await User.findByIdAndUpdate(
-        req.user._id,
-        { professionalCertificate },
-        { new: true }
-      ).select('professionalCertificate');
-      saved = user?.professionalCertificate || null;
+    // Registration: nothing to persist yet.
+    if (!userId) {
+      const professionalCertificate = { url: result.url, name, uploadedAt };
+      return res.status(200).json({
+        success: true,
+        message: 'Professional certificate uploaded successfully.',
+        data: { professionalCertificate, url: result.url, name },
+      });
     }
+
+    // Accounts that only have the old single field: copy it into the list
+    // first so it isn't lost (no-op when the list already has items).
+    await User.updateOne(
+      {
+        _id: userId,
+        'professionalCertificate.url': { $exists: true, $ne: '' },
+        $or: [
+          { professionalCertificates: { $exists: false } },
+          { professionalCertificates: { $size: 0 } },
+        ],
+      },
+      [{
+        $set: {
+          professionalCertificates: [{
+            url: '$professionalCertificate.url',
+            name: '$professionalCertificate.name',
+            uploadedAt: '$professionalCertificate.uploadedAt',
+          }],
+        },
+      }]
+    );
+
+    // Add atomically, re-checking the limit in the same write so two uploads
+    // at once can't go past it.
+    const newCertificate = { url: result.url, name, uploadedAt, status: 'pending' };
+    const updated = await User.findOneAndUpdate(
+      {
+        _id: userId,
+        $expr: {
+          $lt: [
+            {
+              $size: {
+                $filter: {
+                  input: { $ifNull: ['$professionalCertificates', []] },
+                  cond: { $ne: ['$$this.status', 'rejected'] },
+                },
+              },
+            },
+            MAX_PROFESSIONAL_CERTIFICATES,
+          ],
+        },
+      },
+      {
+        $push: { professionalCertificates: newCertificate },
+        $set: { certificateReviewPending: true },
+      },
+      { new: true }
+    ).select('fullName professionalCertificate professionalCertificates');
+
+    if (!updated) {
+      return next(new AppError(limitMessage, 400));
+    }
+
+    // Keep the legacy single field filled for older screens
+    if (!updated.professionalCertificate?.url) {
+      await User.updateOne(
+        { _id: userId },
+        { $set: { professionalCertificate: { url: result.url, name, uploadedAt } } }
+      );
+    }
+
+    createAdminNotification({
+      title: 'New Certificate for Review',
+      message: `${updated.fullName || 'A provider'} added a professional certificate. Review it in KYC.`,
+      type: 'kyc_request',
+      triggeredBy: userId,
+      affectedUser: userId,
+      data: { userId, reason: 'certificate_added' },
+      io: req.io,
+    }).catch((err) => console.error('Admin notification error (certificate added):', err));
 
     res.status(200).json({
       success: true,
-      message: 'Professional certificate uploaded successfully.',
+      message: 'Certificate added. It will show as verified after admin approval.',
       data: {
-        professionalCertificate: saved || professionalCertificate,
-        // Flat aliases so both clients can read the value however they prefer.
-        url: professionalCertificate.url,
-        name: professionalCertificate.name,
+        professionalCertificate: newCertificate,
+        professionalCertificates: updated.professionalCertificates,
+        url: result.url,
+        name,
       },
     });
   } catch (error) {
@@ -1752,7 +1821,9 @@ const getUserDocuments = async (req, res, next) => {
         url: ensureFullUrl(cert.url),
         size: fileSize,
         date: cert.uploadedAt || user.updatedAt || user.createdAt || currentDate,
-        status: user.providerVerificationStatus === "verified" ? "verified" : "pending",
+        // Added later → its own review status; registration ones follow the KYC
+        status: cert.status || (user.providerVerificationStatus === "verified" ? "verified" : "pending"),
+        reviewNote: cert.reviewNote || "",
         readOnly: true,
       });
     }
