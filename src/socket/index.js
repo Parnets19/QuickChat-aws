@@ -1292,14 +1292,22 @@ const initializeSocket = (io) => {
         console.log(`📹 BACKEND: Socket ID: ${socket.id}`);
         console.log(`📹 BACKEND: Room: consultation:${data.consultationId}`);
 
-        // Forward the offer to other participants
-        socket
-          .to(`consultation:${data.consultationId}`)
-          .emit("webrtc:video-upgrade-offer", {
-            consultationId: data.consultationId,
-            offer: data.offer,
-            from: userId,
-          });
+        // Forward the offer. Group video (data.to set): only to that person —
+        // each connection in a group call is renegotiated separately. 1:1
+        // (no `to`): the other participant in the room, as before.
+        const upgradeOfferPayload = {
+          consultationId: data.consultationId,
+          offer: data.offer,
+          from: userId,
+          ...(data.to ? { to: String(data.to), group: !!data.group } : {}),
+        };
+        if (data.to) {
+          io.to(`user:${data.to}`).emit("webrtc:video-upgrade-offer", upgradeOfferPayload);
+        } else {
+          socket
+            .to(`consultation:${data.consultationId}`)
+            .emit("webrtc:video-upgrade-offer", upgradeOfferPayload);
+        }
 
         console.log(`✅ BACKEND: Video upgrade offer forwarded to room: consultation:${data.consultationId}`);
 
@@ -1324,14 +1332,20 @@ const initializeSocket = (io) => {
         console.log(`📹 BACKEND: Socket ID: ${socket.id}`);
         console.log(`📹 BACKEND: Room: consultation:${data.consultationId}`);
 
-        // Forward the answer to other participants
-        socket
-          .to(`consultation:${data.consultationId}`)
-          .emit("webrtc:video-upgrade-answer", {
-            consultationId: data.consultationId,
-            answer: data.answer,
-            from: userId,
-          });
+        // Forward the answer (targeted for group video, room for 1:1)
+        const upgradeAnswerPayload = {
+          consultationId: data.consultationId,
+          answer: data.answer,
+          from: userId,
+          ...(data.to ? { to: String(data.to), group: !!data.group } : {}),
+        };
+        if (data.to) {
+          io.to(`user:${data.to}`).emit("webrtc:video-upgrade-answer", upgradeAnswerPayload);
+        } else {
+          socket
+            .to(`consultation:${data.consultationId}`)
+            .emit("webrtc:video-upgrade-answer", upgradeAnswerPayload);
+        }
 
         console.log(`✅ BACKEND: Video upgrade answer forwarded successfully`);
 
