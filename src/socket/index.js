@@ -1257,6 +1257,17 @@ const initializeSocket = (io) => {
     });
 
     // Handle video upgrade rejection
+    // Video → audio: tell the other participant(s) to switch to the audio screen
+    socket.on("consultation:switch-to-audio", (data) => {
+      try {
+        if (!data?.consultationId) return;
+        socket
+          .to(`consultation:${data.consultationId}`)
+          .emit("consultation:switch-to-audio", { from: userId, consultationId: data.consultationId });
+      } catch (error) {
+        console.error("Error relaying switch-to-audio:", error);
+      }
+    });
     socket.on("consultation:video-upgrade-rejected", async (data) => {
       try {
         console.log(
