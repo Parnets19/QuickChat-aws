@@ -194,16 +194,21 @@ const requestWithdrawal = async (req, res, next) => {
       ));
     }
 
-    if (!user.bankDetails) {
-      return next(new AppError('Bank details not found', 400));
+    // Paid to the saved UPI ID; bank details only as a fallback
+    const { hasUpi } = require('../utils/upi');
+    const useUpi = hasUpi(user.upiDetails);
+    if (!useUpi && !user.bankDetails?.accountNumber) {
+      return next(new AppError('Please add your UPI ID to withdraw', 400));
     }
-
     const withdrawal = await Withdrawal.create({
       user: user._id,
       amount,
       fee: amount * 0.02, // 2% fee
       netAmount: amount * 0.98,
-      bankDetails: user.bankDetails,
+      bankDetails: useUpi
+        ? { accountHolderName: user.upiDetails.name, upiId: user.upiDetails.upiId }
+        : user.bankDetails,
+      paymentMethod: useUpi ? 'upi' : 'bank_transfer',
     });
 
     res.status(201).json({

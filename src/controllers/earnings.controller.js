@@ -734,28 +734,31 @@ const requestWithdrawal = async (req, res) => {
       });
     }
 
-    // Validate bank details
+    // Payout destination: UPI (name + UPI ID). Sent with the request or the
+    // one saved on the profile. Bank details remain only for older app versions.
+    const { cleanUpiDetails, hasUpi } = require("../utils/upi");
     let finalBankDetails;
-    if (bankDetails) {
-      // Use provided bank details
-      if (
-        !bankDetails.accountNumber ||
-        !bankDetails.accountHolderName
-      ) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "Complete bank details are required (account number, account holder name)",
-        });
+    let payoutMethod = "upi";
+    const sentUpi = req.body.upiDetails;
+    if (sentUpi) {
+      const { value, error } = cleanUpiDetails(sentUpi);
+      if (error) return res.status(400).json({ success: false, message: error });
+      finalBankDetails = { accountHolderName: value.name, upiId: value.upiId };
+      if (!isGuest && !(user.upiDetails?.upiId === value.upiId && user.upiDetails?.name === value.name)) {
+        user.upiDetails = { ...value, updatedAt: new Date() }; // remember for next time (saved below)
       }
-      finalBankDetails = bankDetails;
+    } else if (!isGuest && hasUpi(user.upiDetails)) {
+      finalBankDetails = { accountHolderName: user.upiDetails.name, upiId: user.upiDetails.upiId };
+    } else if (bankDetails && bankDetails.accountNumber && bankDetails.accountHolderName) {
+      finalBankDetails = bankDetails; // older app versions
+      payoutMethod = "bank_transfer";
     } else if (user.bankDetails && user.bankDetails.accountNumber) {
-      // Use saved bank details
       finalBankDetails = user.bankDetails;
+      payoutMethod = "bank_transfer";
     } else {
       return res.status(400).json({
         success: false,
-        message: "Please provide bank details for withdrawal",
+        message: "Please add your UPI ID (name and UPI ID) to withdraw",
       });
     }
 
@@ -813,9 +816,9 @@ const requestWithdrawal = async (req, res) => {
       processingFee,
       netAmount,
       bankDetails: finalBankDetails,
+      paymentMethod: payoutMethod,
       status: "pending",
     });
-
     await withdrawal.save();
 
     // Create transaction record as completed (money already deducted)
@@ -826,17 +829,20 @@ const requestWithdrawal = async (req, res) => {
       category: "withdrawal",
       amount: -amount,
       balance: user.wallet, // New balance after deduction
-      description: `Withdrawal request - ${
-        finalBankDetails.bankName || "Bank"
-      } ****${finalBankDetails.accountNumber.slice(-4)}`,
+      description: finalBankDetails.upiId
+        ? `Withdrawal request - UPI ${finalBankDetails.upiId}`
+        : `Withdrawal request - ${finalBankDetails.bankName || "Bank"} ****${String(finalBankDetails.accountNumber || "").slice(-4)}`,
       status: "pending", // Still pending admin approval, but money is deducted
       metadata: {
         withdrawalId: withdrawal._id,
-        bankDetails: {
-          accountNumber: finalBankDetails.accountNumber.slice(-4),
-          ifscCode: finalBankDetails.ifscCode,
-          accountHolderName: finalBankDetails.accountHolderName,
-        },
+        bankDetails: finalBankDetails.upiId
+          ? { upiId: finalBankDetails.upiId, accountHolderName: finalBankDetails.accountHolderName }
+          : {
+              accountNumber: String(finalBankDetails.accountNumber || "").slice(-4),
+              ifscCode: finalBankDetails.ifscCode,
+              accountHolderName: finalBankDetails.accountHolderName,
+            },
+        paymentMethod: payoutMethod,
         immediateDeduction: true, // Flag to indicate money was deducted immediately
         originalBalance: user.wallet + amount, // Store original balance for potential refund
       },
@@ -875,8 +881,8 @@ const requestWithdrawal = async (req, res) => {
     console.error("❌ WITHDRAWAL ERROR:", {
       message: error.message,
       stack: error.stack,
-      userId,
-      isGuest,
+      userId: req.user?.id || req.user?._id,
+      isGuest: req.user?.isGuest,
       amount: req.body.amount,
     });
     logger.error("Error requesting withdrawal:", error);

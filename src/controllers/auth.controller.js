@@ -496,85 +496,12 @@ const register = async (req, res, next) => {
       console.error('⚠️ Failed to generate referral code (non-critical):', codeErr.message);
     }
 
-    // ── Credit the referrer if a valid code was used ──────────────────────
+    // ── Referral: reward the referrer only after KYC approval ──────────────
+    // Nothing is credited now. The referrer gets the credit (and the message)
+    // when an admin approves this user's KYC — see utils/referralReward.js.
     if (referrer) {
-      try {
-        const REFERRAL_BONUS = Number(process.env.REFERRAL_BONUS_AMOUNT) || 50;
-        const prevBalance = referrer.wallet || 0;
-        const newBalance  = prevBalance + REFERRAL_BONUS;
-
-        // Update referrer wallet atomically
-        // Referral credit goes into the wallet AND promoBalance: it can be
-        // spent on calls (spent first) but never withdrawn. It is not
-        // counted as consultation earnings.
-        const credited = await User.findByIdAndUpdate(referrer._id, {
-          $inc: {
-            wallet:          REFERRAL_BONUS,
-            promoBalance:    REFERRAL_BONUS,
-            referralCount:   1,
-            referralEarnings: REFERRAL_BONUS,
-          },
-        }, { new: true }).select('wallet promoBalance');
-
-        // Record the transaction on the referrer's ledger
-        await Transaction.create({
-          user:        referrer._id,
-          userType:    'User',
-          type:        'bonus',
-          category:    'bonus',
-          amount:      REFERRAL_BONUS,
-          balance:     newBalance,
-          description: `Referral credit — ${fullName} joined using your code (usable for calls, not withdrawable)`,
-          status:      'completed',
-          paymentMethod: 'wallet',
-          metadata: {
-            referredUserId:   user._id,
-            referredUserName: fullName,
-            previousBalance:  prevBalance,
-            newBalance,
-            referralCredit:   true,
-            withdrawable:     false,
-          },
-        });
-
-        console.log(`💰 Referral bonus ₹${REFERRAL_BONUS} credited to ${referrer.fullName} (${referrer._id})`);
-
-        // Tell the referrer: saved notification + push, and a live popup if
-        // the app is open (users join the `user:<id>` socket room).
-        const walletNow = credited?.wallet ?? newBalance;
-        const promoNow = credited?.promoBalance ?? REFERRAL_BONUS;
-        const { createNotification } = require('../utils/notifications');
-        createNotification({
-          userId: referrer._id,
-          title: `🎉 ₹${REFERRAL_BONUS} referral credit added`,
-          message: `${fullName} joined using your code. Use it for calls — referral credit can't be withdrawn.`,
-          type: 'wallet',
-          data: {
-            action: 'referral_credit',
-            amount: String(REFERRAL_BONUS),
-            referredUserName: fullName,
-            walletBalance: String(walletNow),
-            referralCredit: String(promoNow),
-          },
-          sendPush: true,
-          io: req.io,
-        }).catch(err => console.error('Referral notification error:', err.message));
-        try {
-          if (req.io) {
-            req.io.to(`user:${referrer._id}`).emit('referral:credited', {
-              amount: REFERRAL_BONUS,
-              referredUserName: fullName,
-              walletBalance: walletNow,
-              referralCredit: promoNow,
-              withdrawable: Math.max(0, walletNow - promoNow),
-            });
-          }
-        } catch (_) { /* live popup is optional */ }
-
-      } catch (bonusErr) {
-        // Referral bonus failure must NOT block the new user's registration
-        console.error('⚠️ Failed to credit referral bonus (non-critical):', bonusErr.message);
-      }
+      await User.updateOne({ _id: user._id }, { $set: { referralRewardPending: true } })
+        .catch(err => console.error('⚠️ Failed to mark referral reward pending:', err.message));
     }
     // Notify all connected admins about new KYC request (only for providers)
     try {

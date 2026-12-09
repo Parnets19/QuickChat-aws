@@ -273,6 +273,12 @@ const UserSchema = new mongoose.Schema(
       accountHolderName: String,
       bankName: String,
     },
+    // Withdrawals are paid to this UPI ID (editable by the user)
+    upiDetails: {
+      name: String,
+      upiId: String,
+      updatedAt: Date,
+    },
     wallet: {
       type: Number,
       default: 0,
@@ -577,6 +583,10 @@ const UserSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // Set at registration when a referral code was used; the referrer is
+    // credited (once) when this user's KYC is approved.
+    referralRewardPending: { type: Boolean, default: false },
+    referralRewardCreditedAt: { type: Date, default: null },
     // Part of `wallet` that came from referral credits. It can be spent on
     // calls / live streams / subscriptions (and is spent FIRST), but it can
     // never be withdrawn. Always 0 <= promoBalance <= wallet. Kept in step by
@@ -613,8 +623,10 @@ UserSchema.index({ referredBy: 1 });   // fast lookup when fetching referred-use
 
 // Hash password before saving
 UserSchema.pre("save", async function (next) {
+  // `return` matters: without it an unchanged (already hashed) password was
+  // hashed again on every save of a user loaded with +password (e.g. login).
   if (!this.isModified("password")) {
-    next();
+    return next();
   }
 
   if (this.password) {

@@ -1580,7 +1580,7 @@ const searchProviders = async (req, res, next) => {
       };
       const tieBreak = (a, b) =>
         sortBy === "name_asc"
-          ? (a.fullName || "").localeCompare(b.fullName || "")
+          ? (a.fullName || "").localeCompare(b.fullName || "", undefined, { sensitivity: "base" })
           : weighted(b) - weighted(a) || (b.rating?.count || 0) - (a.rating?.count || 0);
       const allMatching = await User.find(query)
         .select('-wallet -earnings -bankDetails -password')
@@ -1616,6 +1616,8 @@ const searchProviders = async (req, res, next) => {
         .select('-wallet -earnings -bankDetails -password')
         .populate('serviceCategories')
         .sort(buildSortObj())
+        // Name sorts ignore capital letters ("KK" after "Kaha Hai")
+        .collation(String(sortBy).startsWith('name_') ? { locale: 'en', strength: 2 } : { locale: 'simple' })
         .skip((parseInt(page) - 1) * parseInt(limit))
         .limit(parseInt(limit));
     }

@@ -130,6 +130,30 @@ router.get('/bank-details', async (req, res, next) => {
   }
 });
 
+// UPI payout details (withdrawals are paid to this UPI ID)
+router.get('/upi-details', async (req, res, next) => {
+  try {
+    const user = await require('../models/User.model').findById(req.user?._id).select('upiDetails');
+    res.status(200).json({ success: true, data: { upiDetails: user?.upiDetails || {} } });
+  } catch (error) {
+    next(error);
+  }
+});
+router.put('/upi-details', async (req, res, next) => {
+  try {
+    const { cleanUpiDetails } = require('../utils/upi');
+    const { value, error } = cleanUpiDetails(req.body);
+    if (error) return res.status(400).json({ success: false, message: error });
+    const user = await require('../models/User.model').findByIdAndUpdate(
+      req.user?._id,
+      { $set: { upiDetails: { ...value, updatedAt: new Date() } } },
+      { new: true }
+    ).select('upiDetails');
+    res.status(200).json({ success: true, message: 'UPI details saved', data: { upiDetails: user?.upiDetails } });
+  } catch (error) {
+    next(error);
+  }
+});
 // Document management routes
 router.get('/documents', getUserDocuments);
 router.put('/documents/:documentId', uploadImage.single('file'), updateDocument);

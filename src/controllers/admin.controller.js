@@ -1,3 +1,4 @@
+const { creditReferralRewardOnKyc } = require('../utils/referralReward');
 const User = require('../models/User.model');
 const Consultation = require('../models/Consultation.model');
 const { sendStatusChangeNotification, sendVerificationNotification, sendProfileVisibilityNotification } = require('../utils/notifications');
@@ -994,6 +995,10 @@ const verifyKycRequest = async (req, res) => {
     // Approving the whole KYC also approves certificates added while it was open
     if (status === 'verified') {
       await setPendingCertificatesStatus(id, 'verified', notes);
+      // Referral reward for whoever referred this user (paid once, on approval)
+      await creditReferralRewardOnKyc(id, req.io).catch(err =>
+        console.error('Referral reward on KYC approval failed:', err.message)
+      );
     }
 
     // Send notification to provider about verification status
@@ -1059,6 +1064,14 @@ const bulkVerifyExistingProviders = async (req, res) => {
       }
     );
 
+    // Bulk-verified users who were referred: pay their referrers too
+    const pendingReferred = await User.find({
+      referralRewardPending: true,
+      providerVerificationStatus: 'verified',
+    }).select('_id').lean();
+    for (const u of pendingReferred) {
+      await creditReferralRewardOnKyc(u._id, req.io).catch(() => {});
+    }
     res.status(200).json({
       success: true,
       message: `Successfully verified ${updateResult.modifiedCount} existing providers`,

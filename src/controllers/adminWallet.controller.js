@@ -1,4 +1,11 @@
 const { walletSplit } = require('../utils/walletBalance');
+// "UPI name@bank" or "Bank ****1234" for transaction descriptions
+const payoutLabel = (withdrawal) => {
+  const b = withdrawal?.bankDetails || {};
+  return b.upiId
+    ? `UPI ${b.upiId}`
+    : `${b.bankName || 'Bank'} ****${String(b.accountNumber || '').slice(-4)}`;
+};
 const { User, Guest, Transaction, Withdrawal, Consultation } = require('../models');
 const { createNotification } = require('../utils/notifications');
 const {
@@ -956,7 +963,7 @@ const approveWithdrawal = async (req, res) => {
       },
       { 
         status: 'approved',
-        description: `Withdrawal approved - ${withdrawal.bankDetails.bankName || 'Bank'} ****${withdrawal.bankDetails.accountNumber.slice(-4)}`,
+        description: `Withdrawal approved - ${payoutLabel(withdrawal)}`,
         'metadata.adminNotes': adminNotes,
         'metadata.approvedBy': req.user._id,
         'metadata.approvedAt': new Date()
@@ -981,7 +988,7 @@ const approveWithdrawal = async (req, res) => {
         },
         { 
           status: 'approved',
-          description: `Withdrawal approved - ${withdrawal.bankDetails.bankName || 'Bank'} ****${withdrawal.bankDetails.accountNumber.slice(-4)}`,
+          description: `Withdrawal approved - ${payoutLabel(withdrawal)}`,
           'metadata.adminNotes': adminNotes,
           'metadata.approvedBy': req.user._id,
           'metadata.approvedAt': new Date(),
