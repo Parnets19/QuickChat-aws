@@ -1,4 +1,20 @@
-const { User } = require("../models");
+const { User, Guest } = require("../models");
+
+// Blocked list with names — guests aren't Users, so look both up
+const blockedListWithNames = async (blockedUsers = []) => {
+  const ids = blockedUsers.map(b => String(b.userId));
+  const [users, guests] = await Promise.all([
+    User.find({ _id: { $in: ids } }).select("fullName profilePhoto").lean(),
+    Guest.find({ _id: { $in: ids } }).select("name").lean(),
+  ]);
+  const byId = {};
+  users.forEach(u => { byId[String(u._id)] = { _id: u._id, fullName: u.fullName, profilePhoto: u.profilePhoto || null }; });
+  guests.forEach(g => { if (!byId[String(g._id)]) byId[String(g._id)] = { _id: g._id, fullName: g.name || "Guest", profilePhoto: null, isGuest: true }; });
+  return blockedUsers.map(b => {
+    const obj = b.toObject ? b.toObject() : b;
+    return { ...obj, userId: byId[String(obj.userId)] || { _id: obj.userId, fullName: "Deleted account", profilePhoto: null } };
+  });
+};
 const { AppError } = require("../middlewares/errorHandler");
 
 // @desc    Block a user (one-way block)
@@ -14,14 +30,17 @@ const blockUser = async (req, res, next) => {
       return next(new AppError("You cannot block yourself", 400));
     }
 
-    // Check if user exists
-    const userToBlock = await User.findById(userId);
-    if (!userToBlock) {
+    // The person to block can be a registered user OR a guest
+    const userToBlock = await User.findById(userId).select("_id");
+    const guestToBlock = userToBlock ? null : await Guest.findById(userId).select("_id");
+    if (!userToBlock && !guestToBlock) {
       return next(new AppError("User not found", 404));
     }
-
-    // Get current user
+    // Get current user (guests can't block — they have no block list)
     const currentUser = await User.findById(currentUserId);
+    if (!currentUser) {
+      return next(new AppError("Please create an account to block users", 403));
+    }
 
     // Check if already blocked
     const alreadyBlocked = currentUser.blockedUsers.some(
@@ -35,6 +54,7 @@ const blockUser = async (req, res, next) => {
     // ONE-WAY BLOCK: Only current user blocks the other user
     currentUser.blockedUsers.push({
       userId,
+      userType: guestToBlock ? "Guest" : "User",
       reason: reason || "No reason provided",
       blockedAt: new Date(),
     });
@@ -98,15 +118,11 @@ const getBlockedUsers = async (req, res, next) => {
   try {
     const currentUserId = req.user.id || req.user._id;
 
-    const currentUser = await User.findById(currentUserId).populate(
-      "blockedUsers.userId",
-      "fullName profilePhoto"
-    );
-
+    const currentUser = await User.findById(currentUserId).select("blockedUsers");
     res.status(200).json({
       success: true,
       data: {
-        blockedUsers: currentUser.blockedUsers,
+        blockedUsers: await blockedListWithNames(currentUser?.blockedUsers || []),
       },
     });
   } catch (error) {
@@ -173,33 +189,14 @@ const checkBlockStatus = async (req, res, next) => {
     const { userId } = req.params;
     const currentUserId = req.user.id || req.user._id;
 
-    const currentUser = await User.findById(currentUserId);
-
-    // Guest users are not in the User collection — no block relationships
-    if (!currentUser) {
-      return res.status(200).json({
-        success: true,
-        data: { isBlockedByMe: false, isBlockedByThem: false, isBlocked: false },
-      });
-    }
-
-    const otherUser = await User.findById(userId);
-
-    // If other user doesn't exist (deleted account), return safe defaults
-    if (!otherUser) {
-      return res.status(200).json({
-        success: true,
-        data: { isBlockedByMe: false, isBlockedByThem: false, isBlocked: false },
-      });
-    }
-
-    // Check if current user blocked the other user
-    const isBlockedByMe = currentUser.blockedUsers.some(
-      (blocked) => blocked.userId.toString() === userId
+    // Either side can be a guest. Guests have no block list of their own,
+    // but a registered user can block a guest.
+    const currentUser = await User.findById(currentUserId).select("blockedUsers");
+    const otherUser = await User.findById(userId).select("blockedUsers");
+    const isBlockedByMe = !!currentUser?.blockedUsers?.some(
+      (blocked) => blocked.userId.toString() === String(userId)
     );
-
-    // Check if other user blocked current user
-    const isBlockedByThem = otherUser.blockedUsers.some(
+    const isBlockedByThem = !!otherUser?.blockedUsers?.some(
       (blocked) => blocked.userId.toString() === currentUserId.toString()
     );
 

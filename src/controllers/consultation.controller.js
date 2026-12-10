@@ -220,6 +220,9 @@ const createConsultation = async (req, res, next) => {
       if (providerBlockedUser) {
         return next(new AppError("This provider has blocked you. Cannot start consultation.", 403));
       }
+    } else if ((provider.blockedUsers || []).some((blocked) => blocked.userId.toString() === String(userId))) {
+      // Guest caller: guests aren't Users, but a provider can block them
+      return next(new AppError("This provider has blocked you. Cannot start consultation.", 403));
     }
 
     // Check if consultation mode is enabled

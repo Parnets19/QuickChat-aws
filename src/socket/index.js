@@ -658,8 +658,22 @@ const initializeSocket = (io) => {
           return;
         }
 
-        // Only allow cancellation if call is still pending (not answered yet)
-        if (consultation.status === "pending") {
+        // Cancellable while it is still RINGING: not answered yet. Calls are
+        // created with status "ongoing" right away, so checking for
+        // "pending" only (the old rule) rejected every cancel during ringing
+        // and the other phone kept ringing.
+        const stillRinging =
+          ["pending", "ongoing"].includes(consultation.status) &&
+          !consultation.providerAccepted &&
+          !consultation.bothSidesAcceptedAt &&
+          !consultation.webrtcConnectedAt;
+        if (stillRinging) {
+          // Stop the no-answer timer for this call
+          const ringTimer = callTimeouts.get(String(data.consultationId));
+          if (ringTimer) {
+            clearTimeout(ringTimer);
+            callTimeouts.delete(String(data.consultationId));
+          }
           consultation.status = "cancelled";
           consultation.endTime = new Date();
           consultation.endReason = "manual_cancel";
@@ -704,6 +718,20 @@ const initializeSocket = (io) => {
           console.log(
             `✅ BACKEND: Call cancellation notifications sent to both parties (user:${userId} and user:${otherUserId})`
           );
+          // The other phone may be ringing in the background / on the lock
+          // screen, where socket events don't arrive. A data push stops the
+          // native ringtone + full-screen call and shows "Missed call".
+          // Only when the CALLER hung up (a provider declining is not a missed call).
+          if (cancelledByRole === "client") require("../utils/missedCall")
+            .sendMissedCallNotification({
+              consultationId: data.consultationId,
+              recipientId: otherUserId,
+              callerId: userId,
+              callerName: cancelledByName,
+              callType: consultation.type,
+              io,
+            })
+            .catch((e) => console.error("Cancel push failed:", e?.message));
         } else {
           console.log(
             `⚠️ Cannot cancel consultation - status is ${consultation.status}`

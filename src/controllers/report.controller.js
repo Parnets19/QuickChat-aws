@@ -412,14 +412,24 @@ const takeActionOnReport = async (req, res, next) => {
 // @access  Private
 const getBlockedUsers = async (req, res, next) => {
   try {
-    const user = await User.findById(req.user._id).populate(
-      'blockedUsers.userId',
-      'fullName profilePhoto'
-    );
-
+    const user = await User.findById(req.user._id).select('blockedUsers');
+    // Names for both registered users and guests
+    const { Guest } = require('../models');
+    const list = user?.blockedUsers || [];
+    const ids = list.map(b => String(b.userId));
+    const [users, guests] = await Promise.all([
+      User.find({ _id: { $in: ids } }).select('fullName profilePhoto').lean(),
+      Guest.find({ _id: { $in: ids } }).select('name').lean(),
+    ]);
+    const byId = {};
+    users.forEach(u => { byId[String(u._id)] = { _id: u._id, fullName: u.fullName, profilePhoto: u.profilePhoto || null }; });
+    guests.forEach(g => { if (!byId[String(g._id)]) byId[String(g._id)] = { _id: g._id, fullName: g.name || 'Guest', profilePhoto: null, isGuest: true }; });
     res.status(200).json({
       success: true,
-      data: user.blockedUsers,
+      data: list.map(b => {
+        const obj = b.toObject ? b.toObject() : b;
+        return { ...obj, userId: byId[String(obj.userId)] || { _id: obj.userId, fullName: 'Deleted account', profilePhoto: null } };
+      }),
     });
   } catch (error) {
     next(error);

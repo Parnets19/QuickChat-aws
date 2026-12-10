@@ -526,6 +526,8 @@ const UserSchema = new mongoose.Schema(
           ref: "User",
           required: true,
         },
+        // "Guest" when the blocked person is a guest (not in the User collection)
+        userType: { type: String, enum: ["User", "Guest"], default: "User" },
         blockedAt: {
           type: Date,
           default: Date.now,
