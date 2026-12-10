@@ -1,3 +1,4 @@
+const conferenceBilling = require('../utils/conferenceBilling');
 const { Consultation, User, Guest, Transaction } = require("../models");
 const { logger } = require("../utils/logger");
 
@@ -1493,8 +1494,11 @@ const endConsultation = async (req, res) => {
       return res.status(403).json({ message: "Unauthorized" });
     }
 
-    // Conference participants just leave — no billing to process for them
+    // Conference participant leaving: bill their time to whoever added them
     if (isConferenceParticipant) {
+      await conferenceBilling.settleParticipantLeft(consultationId, userId).catch(e =>
+        console.error('Conference leave billing error:', e.message)
+      );
       return res.json({
         success: true,
         data: { consultationId, message: 'Conference participant left — no billing required' },
@@ -1606,6 +1610,11 @@ const endConsultation = async (req, res) => {
       currentDuration: consultation.duration,
       currentTotalAmount: consultation.totalAmount,
     });
+
+    // Whole call ending: settle everyone who was added to it
+    await conferenceBilling.settleAllParticipants(consultationId, consultation.endTime || new Date()).catch(e =>
+      console.error('Conference settle (call end) error:', e.message)
+    );
 
     // Calculate final duration and amount based on BILLING time, not consultation creation time
     let finalDuration = 0;
@@ -2053,6 +2062,10 @@ const endConsultationDueToInsufficientFunds = async (consultationId) => {
   try {
     // Cancel any existing timer for this consultation
     cancelCallTimer(consultationId);
+    // Settle anyone added to the call
+    await conferenceBilling.settleAllParticipants(consultationId).catch(e =>
+      console.error('Conference settle (insufficient funds) error:', e.message)
+    );
 
     const consultation = await Consultation.findById(consultationId);
     if (!consultation) return;
@@ -2804,6 +2817,15 @@ const startServerSideWalletMonitoring = () => {
         // it only charges minutes not already reflected in consultation.duration,
         // so it coexists safely with the client's own bill-minute calls.
         await chargeElapsedMinutes(consultation, now);
+        // People added to the call are billed to whoever added them
+        if ((consultation.participants || []).length > 0) {
+          const payerShort = await conferenceBilling.chargeParticipantsTick(consultation, now, io);
+          if (payerShort) {
+            console.log(`💸 SERVER MONITOR: payer can't cover an added participant — ending ${consultation._id}`);
+            await endConsultationDueToInsufficientFunds(consultation._id.toString());
+            continue;
+          }
+        }
 
         const callDurationSeconds = Math.floor(
           (now - consultation.bothSidesAcceptedAt) / 1000

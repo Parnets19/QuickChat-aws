@@ -39,6 +39,14 @@ const ConsultationSchema = new mongoose.Schema(
           default: Date.now,
         },
         webrtcConnectedAt: Date,
+        // ── Billing for an added person (see utils/conferenceBilling.js) ──
+        invitedBy: mongoose.Schema.Types.Mixed, // who added them = who pays
+        invitedByType: { type: String, enum: ["User", "Guest"], default: "User" },
+        name: String,
+        rate: { type: Number, default: 0 }, // their per-minute rate when added
+        billingStartedAt: { type: Date, default: null }, // joined the call
+        lastSeenAt: Date,
+        leftAt: { type: Date, default: null },
         billingStarted: {
           type: Boolean,
           default: false,

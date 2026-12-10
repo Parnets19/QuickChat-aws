@@ -1590,12 +1590,38 @@ const addParticipantToConsultation = async (req, res, next) => {
       return next(new AppError('Participant already added to consultation', 400));
     }
 
+    // The person adding pays the added person's per-minute rate
+    const { rateFor } = require('../utils/conferenceBilling');
+    const UserModel = require('../models/User.model');
+    const GuestModel = require('../models/Guest.model');
+    const payerIsGuest = !!req.user?.isGuest;
+    const payerId = payerIsGuest ? req.user.id : req.user?._id;
+    const addedUser = await UserModel.findById(participantUserId).select('fullName isServiceProvider rates').lean();
+    const addedRate = rateFor(addedUser, consultation.type);
+    if (addedRate > 0) {
+      const payer = await (payerIsGuest ? GuestModel : UserModel).findById(payerId).select('wallet').lean();
+      // Must cover at least one minute of the new person, plus one more minute
+      // of the main call when the payer is the one paying for that too
+      const paysMainCall = String(consultation.user) === String(payerId);
+      const needed = addedRate + (paysMainCall ? Number(consultation.rate) || 0 : 0);
+      if (!payer || (payer.wallet || 0) < needed) {
+        return next(new AppError(
+          `Not enough balance to add ${addedUser?.fullName || 'this person'} (₹${addedRate}/min). Please add money to your wallet.`,
+          400
+        ));
+      }
+    }
+
     // Add participant to the array
     consultation.participants.push({
       userId: participantUserId,
       userType: participantType,
       role,
-      joinedAt: new Date()
+      joinedAt: new Date(),
+      invitedBy: payerId,
+      invitedByType: payerIsGuest ? 'Guest' : 'User',
+      name: addedUser?.fullName || '',
+      rate: addedRate,
     });
 
     // Mark as conference if it's not already

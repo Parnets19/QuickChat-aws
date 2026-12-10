@@ -133,10 +133,15 @@ const initializeSocket = (io) => {
     socket.on("consultation:join", async (data) => {
       try {
         const consultation = await Consultation.findById(data.consultationId);
-
         if (!consultation) {
           socket.emit("error", { message: "Consultation not found" });
           return;
+        }
+        // Someone ADDED to the call joined: start billing them to whoever added them
+        if (String(consultation.user) !== String(userId) && String(consultation.provider) !== String(userId)) {
+          require("../utils/conferenceBilling")
+            .markParticipantJoined(data.consultationId, userId)
+            .catch((e) => console.error("Conference join billing error:", e.message));
         }
 
         // Check if user is part of consultation (handle guest users)
@@ -1257,6 +1262,18 @@ const initializeSocket = (io) => {
     });
 
     // Handle video upgrade rejection
+    // An added person left the conference (the call goes on for the others)
+    socket.on("consultation:participant-left", async (data) => {
+      try {
+        const consultationId = data?.consultationId;
+        if (!consultationId) return;
+        await require("../utils/conferenceBilling").settleParticipantLeft(consultationId, userId);
+        socket.leave(`consultation:${consultationId}`);
+        socket.to(`consultation:${consultationId}`).emit("participant-left", { userId, consultationId });
+      } catch (error) {
+        console.error("Error handling participant-left:", error);
+      }
+    });
     // Video → audio: tell the other participant(s) to switch to the audio screen
     socket.on("consultation:switch-to-audio", (data) => {
       try {
