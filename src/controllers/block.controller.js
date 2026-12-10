@@ -17,6 +17,13 @@ const blockedListWithNames = async (blockedUsers = []) => {
 };
 const { AppError } = require("../middlewares/errorHandler");
 
+// The caller can be a registered user or a guest; both keep a blockedUsers list
+const findBlocker = async (id, select) => {
+  const user = await User.findById(id).select(select || "");
+  if (user) return user;
+  return Guest.findById(id).select(select || "");
+};
+
 // @desc    Block a user (one-way block)
 // @route   POST /api/users/block/:userId
 // @access  Private
@@ -36,10 +43,10 @@ const blockUser = async (req, res, next) => {
     if (!userToBlock && !guestToBlock) {
       return next(new AppError("User not found", 404));
     }
-    // Get current user (guests can't block — they have no block list)
-    const currentUser = await User.findById(currentUserId);
+    // Current user can be a registered user or a guest
+    const currentUser = await findBlocker(currentUserId);
     if (!currentUser) {
-      return next(new AppError("Please create an account to block users", 403));
+      return next(new AppError("User not found", 404));
     }
 
     // Check if already blocked
@@ -84,7 +91,7 @@ const unblockUser = async (req, res, next) => {
     const { userId } = req.params;
     const currentUserId = req.user.id || req.user._id;
 
-    const currentUser = await User.findById(currentUserId);
+    const currentUser = await findBlocker(currentUserId);
 
     if (!currentUser) {
       return next(new AppError("User not found", 404));
@@ -118,7 +125,7 @@ const getBlockedUsers = async (req, res, next) => {
   try {
     const currentUserId = req.user.id || req.user._id;
 
-    const currentUser = await User.findById(currentUserId).select("blockedUsers");
+    const currentUser = await findBlocker(currentUserId, "blockedUsers");
     res.status(200).json({
       success: true,
       data: {
@@ -191,8 +198,8 @@ const checkBlockStatus = async (req, res, next) => {
 
     // Either side can be a guest. Guests have no block list of their own,
     // but a registered user can block a guest.
-    const currentUser = await User.findById(currentUserId).select("blockedUsers");
-    const otherUser = await User.findById(userId).select("blockedUsers");
+    const currentUser = await findBlocker(currentUserId, "blockedUsers");
+    const otherUser = await findBlocker(userId, "blockedUsers");
     const isBlockedByMe = !!currentUser?.blockedUsers?.some(
       (blocked) => blocked.userId.toString() === String(userId)
     );

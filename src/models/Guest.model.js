@@ -64,6 +64,15 @@ const GuestSchema = new mongoose.Schema(
     },
     // FCM tokens for notifications
     fcmTokens: [String],
+    // People this guest has blocked (one-way, same shape as User.blockedUsers)
+    blockedUsers: [
+      {
+        userId: { type: mongoose.Schema.Types.ObjectId, required: true },
+        userType: { type: String, enum: ["User", "Guest"], default: "User" },
+        reason: { type: String, default: "No reason provided" },
+        blockedAt: { type: Date, default: Date.now },
+      },
+    ],
     // Consultation history (references)
     consultations: [
       {

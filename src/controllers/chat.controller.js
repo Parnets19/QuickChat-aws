@@ -41,12 +41,12 @@ const sendMessage = async (req, res, next) => {
     }
 
     // Check if sender blocked receiver (only for regular users, guests don't have block feature)
-    const senderBlockedReceiver = sender && !isGuest && sender.blockedUsers && sender.blockedUsers.some(
+    const senderBlockedReceiver = sender && sender.blockedUsers && sender.blockedUsers.some(
       (blocked) => blocked.userId.toString() === providerId
     );
 
     // Check if receiver blocked sender (only if receiver is regular user)
-    const receiverBlockedSender = !receiverIsGuest && receiver.blockedUsers && receiver.blockedUsers.some(
+    const receiverBlockedSender = receiver.blockedUsers && receiver.blockedUsers.some(
       (blocked) => blocked.userId.toString() === senderId.toString()
     );
 
