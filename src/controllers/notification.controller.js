@@ -165,6 +165,23 @@ const deleteNotification = async (req, res, next) => {
   }
 };
 
+// @desc    Delete many of my notifications
+// @route   DELETE /api/notifications?scope=old|read|all&olderThanDays=7
+// @access  Private (users and guests)
+const deleteManyNotifications = async (req, res, next) => {
+  try {
+    const scope = ['old', 'read', 'all'].includes(req.query.scope) ? req.query.scope : 'old';
+    const days = Math.min(365, Math.max(1, parseInt(req.query.olderThanDays, 10) || 7));
+    const filter = { user: req.user?._id };
+    if (scope === 'old') filter.createdAt = { $lt: new Date(Date.now() - days * 24 * 60 * 60 * 1000) };
+    if (scope === 'read') filter.isRead = true;
+    const result = await Notification.deleteMany(filter);
+    res.status(200).json({ success: true, deleted: result.deletedCount || 0 });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // @desc    Get unread count
 // @route   GET /api/notifications/unread-count
 // @access  Private
@@ -188,6 +205,7 @@ const getUnreadCount = async (req, res, next) => {
 
 module.exports = {
   getNotifications,
+  deleteManyNotifications,
   markAsRead,
   markAllAsRead,
   deleteNotification,

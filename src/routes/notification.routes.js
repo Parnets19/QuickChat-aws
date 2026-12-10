@@ -4,6 +4,7 @@ const {
   markAsRead,
   markAllAsRead,
   deleteNotification,
+  deleteManyNotifications,
   getUnreadCount,
 } = require('../controllers/notification.controller');
 const {
@@ -27,6 +28,7 @@ router.get('/', getNotifications);
 router.get('/unread-count', getUnreadCount);
 router.put('/:id/read', markAsRead);
 router.put('/read-all', markAllAsRead);
+router.delete('/', deleteManyNotifications); // bulk: ?scope=old|read|all
 router.delete('/:id', deleteNotification);
 
 module.exports = router;
