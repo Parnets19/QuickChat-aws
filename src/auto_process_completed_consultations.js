@@ -23,14 +23,22 @@ async function autoProcessCompletedConsultations() {
 
     for (const consultation of completedConsultations) {
       // Check if transactions already exist for this consultation
+      // A payment already exists if the CLIENT was charged / the PROVIDER was
+      // paid for this call. The per-minute charger records these as "debit" /
+      // "credit"; older code used "consultation_payment" / "earning". Checking
+      // only "earning" made this job pay providers a second time.
       const existingClientTx = await Transaction.findOne({
         consultationId: consultation._id,
-        type: { $in: ["consultation_payment", "debit"] },
+        user: consultation.user,
+        type: { $in: ["consultation_payment", "consultation", "debit"] },
+        amount: { $gt: 0 },
       });
 
       const existingProviderTx = await Transaction.findOne({
         consultationId: consultation._id,
-        type: "earning",
+        user: consultation.provider,
+        type: { $in: ["earning", "credit"] },
+        amount: { $gt: 0 },
       });
 
       if (!existingClientTx || !existingProviderTx) {

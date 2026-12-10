@@ -39,7 +39,7 @@ const markParticipantJoined = async (consultationId, userId) => {
     {
       _id: consultationId,
       status: 'ongoing',
-      participants: { $elemMatch: { userId: { $in: idVariants(userId) }, billingStartedAt: null, leftAt: null } },
+      participants: { $elemMatch: { userId: { $in: idVariants(userId) }, billingStartedAt: null, leftAt: null, legEndedAt: null } },
     },
     { $set: { 'participants.$.billingStartedAt': new Date(), 'participants.$.lastSeenAt': new Date(), 'participants.$.billingStarted': true } }
   );
@@ -135,27 +135,48 @@ const isPresent = (io, consultationId, userId) => {
   return false;
 };
 
-// Final bill for one participant up to `endAt` (round the started minute UP)
-const settleParticipant = async (consultation, participant, endAt, source) => {
-  if (!participant.billingStartedAt) return { charged: 0, short: false };
+// Final bill for one participant's leg up to `endAt` (round the started minute
+// UP). personLeft = the person also left the call (not just their leg ended).
+const settleParticipant = async (consultation, participant, endAt, source, personLeft = true) => {
   const end = endAt || new Date();
-  const seconds = Math.max(0, (end - new Date(participant.billingStartedAt)) / 1000);
-  const minutes = Math.max(1, Math.ceil(seconds / 60));
-  const result = await billParticipant(consultation, participant, minutes, source);
+  let result = { charged: 0, short: false };
+  if (participant.billingStartedAt && !participant.legEndedAt) {
+    const seconds = Math.max(0, (end - new Date(participant.billingStartedAt)) / 1000);
+    const minutes = Math.max(1, Math.ceil(seconds / 60));
+    result = await billParticipant(consultation, participant, minutes, source);
+  }
   await Consultation.updateOne(
-    { _id: consultation._id, participants: { $elemMatch: { _id: participant._id, leftAt: null } } },
-    { $set: { 'participants.$.leftAt': end } }
+    { _id: consultation._id, participants: { $elemMatch: { _id: participant._id, legEndedAt: null } } },
+    { $set: { 'participants.$.legEndedAt': end } }
   );
+  if (personLeft) {
+    await Consultation.updateOne(
+      { _id: consultation._id, participants: { $elemMatch: { _id: participant._id, leftAt: null } } },
+      { $set: { 'participants.$.leftAt': end } }
+    );
+  }
   return result;
 };
 
-// The added person left (or was removed)
+const findParticipant = (consultation, userId) =>
+  (consultation.participants || []).find(x => String(x.userId) === String(userId));
+
+// The added person left the call
 const settleParticipantLeft = async (consultationId, userId, endAt = new Date()) => {
   const consultation = await Consultation.findById(consultationId);
   if (!consultation) return null;
-  const p = (consultation.participants || []).find(x => String(x.userId) === String(userId) && !x.leftAt);
-  if (!p) return null;
-  return settleParticipant(consultation, p, endAt, 'participant-left');
+  const p = findParticipant(consultation, userId);
+  if (!p || p.leftAt) return null;
+  return settleParticipant(consultation, p, endAt, 'participant-left', true);
+};
+
+// Only the participant's paid leg ends (their payer left); they may stay
+const endParticipantLeg = async (consultationId, userId, endAt = new Date()) => {
+  const consultation = await Consultation.findById(consultationId);
+  if (!consultation) return null;
+  const p = findParticipant(consultation, userId);
+  if (!p || p.legEndedAt) return null;
+  return settleParticipant(consultation, p, endAt, 'payer-left', false);
 };
 
 // The whole call ended: settle everyone still on it
@@ -163,18 +184,22 @@ const settleAllParticipants = async (consultationId, endAt = new Date()) => {
   const consultation = await Consultation.findById(consultationId);
   if (!consultation) return;
   for (const p of consultation.participants || []) {
-    if (p.billingStartedAt && !p.leftAt) {
-      await settleParticipant(consultation, p, endAt, 'call-ended').catch(e => console.error('CONFERENCE settle error:', e.message));
+    if (!p.leftAt || (p.billingStartedAt && !p.legEndedAt)) {
+      await settleParticipant(consultation, p, endAt, 'call-ended', true).catch(e => console.error('CONFERENCE settle error:', e.message));
     }
   }
 };
 
 // Server charger tick (every ~30s while the call is ongoing). Returns true when
 // a payer ran out of money for an added person.
+// Server charger tick (every ~30s while the call is ongoing).
+// Returns { short, absent }: short = a payer ran out of money for an added
+// person; absent = [{ userId, lastSeenAt }] of added people who vanished.
 const chargeParticipantsTick = async (consultation, now, io) => {
   let short = false;
+  const absent = [];
   for (const p of consultation.participants || []) {
-    if (!p.billingStartedAt || p.leftAt || !(Number(p.rate) > 0)) continue;
+    if (!p.billingStartedAt || p.leftAt) continue;
     try {
       if (isPresent(io, consultation._id, p.userId)) {
         await Consultation.updateOne(
@@ -182,10 +207,11 @@ const chargeParticipantsTick = async (consultation, now, io) => {
           { $set: { 'participants.$.lastSeenAt': now } }
         );
       } else if (now - new Date(p.lastSeenAt || p.billingStartedAt) > ABSENT_GRACE_MS) {
-        // Gone without leaving properly (app closed / no network): bill until last seen
-        await settleParticipant(consultation, p, new Date(p.lastSeenAt || p.billingStartedAt), 'absent');
+        // Gone without leaving properly (app closed / no network)
+        absent.push({ userId: String(p.userId), lastSeenAt: new Date(p.lastSeenAt || p.billingStartedAt) });
         continue;
       }
+      if (p.legEndedAt || !(Number(p.rate) > 0)) continue;
       const wholeMinutes = Math.floor((now - new Date(p.billingStartedAt)) / 60000);
       const r = await billParticipant(consultation, p, wholeMinutes, 'server-charger');
       if (r.short) short = true;
@@ -193,13 +219,16 @@ const chargeParticipantsTick = async (consultation, now, io) => {
       console.error('CONFERENCE tick error:', e.message);
     }
   }
-  return short;
+  return { short, absent };
 };
 
 module.exports = {
   rateFor,
   markParticipantJoined,
   settleParticipantLeft,
+  endParticipantLeg,
   settleAllParticipants,
   chargeParticipantsTick,
+  PLATFORM_COMMISSION_RATE,
+  money,
 };

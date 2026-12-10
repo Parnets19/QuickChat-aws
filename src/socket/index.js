@@ -150,10 +150,14 @@ const initializeSocket = (io) => {
             ? consultation.user
             : consultation.user.toString();
         const consultationProviderId = consultation.provider.toString();
-
+        // People ADDED to the call (conference) may join too, unless they left
+        const isInvitedParticipant = (consultation.participants || []).some(
+          (p) => String(p.userId) === String(userId) && !p.leftAt
+        );
         if (
           consultationUserId !== userId &&
-          consultationProviderId !== userId
+          consultationProviderId !== userId &&
+          !isInvitedParticipant
         ) {
           socket.emit("error", { message: "Unauthorized" });
           return;
@@ -743,6 +747,23 @@ const initializeSocket = (io) => {
           return;
         }
 
+        // Call with 3+ people: hanging up = this person leaves; the others carry on
+        if (consultation.status === "ongoing") {
+          const conferenceCall = require("../utils/conferenceCall");
+          const leave = await conferenceCall.handleLeave(data.consultationId, userId, io).catch((e) => {
+            console.error("Conference leave error:", e.message);
+            return { handled: false };
+          });
+          if (leave.handled && !leave.endWholeCall) {
+            socket.leave(`consultation:${data.consultationId}`);
+            return;
+          }
+          if (leave.handled && leave.endWholeCall) {
+            socket.leave(`consultation:${data.consultationId}`);
+            await conferenceCall.endWholeCall(data.consultationId, io, "everyone_left");
+            return;
+          }
+        }
         // CRITICAL FIX: Call the billing controller to process billing properly
         // This ensures wallet deduction, provider credit, and transaction records
         if (consultation.status === "ongoing") {
@@ -754,7 +775,8 @@ const initializeSocket = (io) => {
           // Create a mock request/response to call the controller
           const mockReq = {
             body: { consultationId: data.consultationId },
-            user: { id: userId, _id: userId }
+            user: { id: userId, _id: userId },
+            skipConferenceLeave: true, // already handled above
           };
           
           const mockRes = {
@@ -1267,9 +1289,15 @@ const initializeSocket = (io) => {
       try {
         const consultationId = data?.consultationId;
         if (!consultationId) return;
-        await require("../utils/conferenceBilling").settleParticipantLeft(consultationId, userId);
+        const conferenceCall = require("../utils/conferenceCall");
         socket.leave(`consultation:${consultationId}`);
-        socket.to(`consultation:${consultationId}`).emit("participant-left", { userId, consultationId });
+        const leave = await conferenceCall.handleLeave(consultationId, userId, io);
+        if (!leave.handled) {
+          // Not tracked as a conference: still tell the others
+          socket.to(`consultation:${consultationId}`).emit("participant-left", { userId, consultationId });
+        } else if (leave.endWholeCall) {
+          await conferenceCall.endWholeCall(consultationId, io, "everyone_left");
+        }
       } catch (error) {
         console.error("Error handling participant-left:", error);
       }

@@ -1494,11 +1494,27 @@ const endConsultation = async (req, res) => {
       return res.status(403).json({ message: "Unauthorized" });
     }
 
-    // Conference participant leaving: bill their time to whoever added them
+    // Call with 3+ people: hanging up = this person leaves, the others carry
+    // on (see utils/conferenceCall.js). The whole call ends only when 0–1
+    // people are left.
+    if (!req.systemEnd && !req.skipConferenceLeave) {
+      const conferenceCall = require('../utils/conferenceCall');
+      const leave = await conferenceCall.handleLeave(consultationId, userId, io).catch(e => {
+        console.error('Conference leave error:', e.message);
+        return { handled: false };
+      });
+      if (leave.handled && !leave.endWholeCall) {
+        return res.json({
+          success: true,
+          data: { consultationId, left: true, message: 'You left the call — the others are still talking' },
+        });
+      }
+      if (leave.handled && leave.endWholeCall) {
+        await conferenceCall.endWholeCall(consultationId, io, 'everyone_left');
+        return res.json({ success: true, data: { consultationId, left: true, ended: true } });
+      }
+    }
     if (isConferenceParticipant) {
-      await conferenceBilling.settleParticipantLeft(consultationId, userId).catch(e =>
-        console.error('Conference leave billing error:', e.message)
-      );
       return res.json({
         success: true,
         data: { consultationId, message: 'Conference participant left — no billing required' },
@@ -1535,18 +1551,20 @@ const endConsultation = async (req, res) => {
     // the full amount is billed AGAIN at call end (client double-charged, provider
     // double-credited). Scoped by consultationId so the generic debit/credit types
     // can only match this consultation's records.
+    // Charges for people ADDED to the call are separate (metadata.conference)
     const existingClientPayment = await Transaction.findOne({
       user: consultation.user,
       consultationId: consultationId,
       type: { $in: ["consultation_payment", "consultation", "debit"] },
       amount: { $gt: 0 },
+      "metadata.conference": { $ne: true },
     });
-
     const existingProviderEarning = await Transaction.findOne({
       user: consultation.provider,
       consultationId: consultationId,
       type: { $in: ["earning", "credit"] },
       amount: { $gt: 0 },
+      "metadata.conference": { $ne: true },
     });
 
     console.log("🔍 EXISTING TRANSACTIONS CHECK:", {
@@ -1620,7 +1638,13 @@ const endConsultation = async (req, res) => {
     let finalDuration = 0;
     let finalAmount = 0;
 
-    if (consultation.bothSidesAcceptedAt && consultation.billingStarted) {
+    const mainLegAlreadySettled = !!consultation.mainLegEndedAt;
+    if (mainLegAlreadySettled) {
+      // Caller or provider left earlier while others continued: their leg was
+      // billed then (utils/conferenceCall.settleMainLeg)
+      finalDuration = consultation.duration || 0;
+      finalAmount = consultation.totalAmount || 0;
+    } else if (consultation.bothSidesAcceptedAt && consultation.billingStarted) {
       // BILLING CLOCK = WEBRTC CONNECTION TIME (webrtcConnectedAt). We charge ONLY
       // for talk time after the media actually connected (both sides can talk).
       // Ringing, accept, and the WebRTC handshake are NOT charged.
@@ -1701,7 +1725,7 @@ const endConsultation = async (req, res) => {
     consultation.totalAmount = finalAmount;
 
     // 🚨 ENHANCED VALIDATION: Only process billing if amount > 0 AND no existing transactions
-    if (finalAmount > 0 && !existingClientPayment && !existingProviderEarning) {
+    if (!mainLegAlreadySettled && finalAmount > 0 && !existingClientPayment && !existingProviderEarning) {
       console.log("💰 PROCESSING FINAL BILLING:", {
         duration: finalDuration,
         rate: consultation.rate,
@@ -2089,8 +2113,11 @@ const endConsultationDueToInsufficientFunds = async (consultationId) => {
     // Calculate final duration based on billing time with precise calculation
     let finalDuration = 0;
     let finalAmount = 0;
-
-    if (consultation.bothSidesAcceptedAt && consultation.billingStarted) {
+    if (consultation.mainLegEndedAt) {
+      // Caller/provider left earlier; their leg was settled then
+      finalDuration = consultation.duration || 0;
+      finalAmount = consultation.totalAmount || 0;
+    } else if (consultation.bothSidesAcceptedAt && consultation.billingStarted) {
       // BILLING CLOCK = WEBRTC CONNECTION TIME (webrtcConnectedAt). Only talk time
       // after media connected is charged; ringing/accept/handshake is not. Falls
       // back to accept time only if the connect event was never recorded.
@@ -2132,6 +2159,7 @@ const endConsultationDueToInsufficientFunds = async (consultationId) => {
           consultationId: consultation._id,
           type: { $in: ["consultation_payment", "consultation", "debit"] },
           amount: { $gt: 0 },
+          "metadata.conference": { $ne: true }, // added-people charges are separate
         },
       },
       { $group: { _id: null, total: { $sum: "$amount" } } },
@@ -2618,6 +2646,7 @@ const emergencyEndConsultation = async (req, res) => {
  */
 const chargeElapsedMinutes = async (consultation, now) => {
   try {
+    if (consultation.mainLegEndedAt) return false; // caller/provider already left (settled)
     const ratePerMinute = consultation.rate || 0;
     if (ratePerMinute <= 0) return false; // free/invalid rate — nothing to charge
 
@@ -2819,13 +2848,28 @@ const startServerSideWalletMonitoring = () => {
         await chargeElapsedMinutes(consultation, now);
         // People added to the call are billed to whoever added them
         if ((consultation.participants || []).length > 0) {
-          const payerShort = await conferenceBilling.chargeParticipantsTick(consultation, now, io);
-          if (payerShort) {
+          const tick = await conferenceBilling.chargeParticipantsTick(consultation, now, io);
+          const conferenceCall = require('../utils/conferenceCall');
+          let endedWhole = false;
+          // Vanished (app closed / no network): they leave as of last seen
+          for (const gone of tick.absent || []) {
+            const r = await conferenceCall.handleLeave(consultation._id, gone.userId, io, { endAt: gone.lastSeenAt });
+            if (r.handled && r.endWholeCall) {
+              await conferenceCall.endWholeCall(consultation._id, io, 'everyone_left');
+              endedWhole = true;
+              break;
+            }
+          }
+          if (endedWhole) continue;
+          if (tick.short) {
             console.log(`💸 SERVER MONITOR: payer can't cover an added participant — ending ${consultation._id}`);
             await endConsultationDueToInsufficientFunds(consultation._id.toString());
             continue;
           }
         }
+        // Caller or provider already left (their leg is settled): the main
+        // call's wallet/timeout checks below no longer apply
+        if (consultation.mainLegEndedAt) continue;
 
         const callDurationSeconds = Math.floor(
           (now - consultation.bothSidesAcceptedAt) / 1000

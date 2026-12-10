@@ -854,9 +854,19 @@ const endConsultation = async (req, res, next) => {
       ? req.user.id
       : req.user?._id.toString();
     const consultationProviderId = consultation.provider.toString();
-
     const isUser = consultationUserId === requestingUserId;
     const isProvider = consultationProviderId === req.user?._id?.toString();
+
+    // Call with 3+ people: this person leaves, the others carry on
+    if ((isUser || isProvider) && consultation.status === "ongoing") {
+      const io = req.app?.get?.("io");
+      const conferenceCall = require("../utils/conferenceCall");
+      const leave = await conferenceCall.handleLeave(consultation._id, requestingUserId, io).catch(() => ({ handled: false }));
+      if (leave.handled) {
+        if (leave.endWholeCall) await conferenceCall.endWholeCall(consultation._id, io, "everyone_left");
+        return res.status(200).json({ success: true, data: { consultationId: consultation._id, left: true, ended: !!leave.endWholeCall } });
+      }
+    }
 
     if (!isUser && !isProvider) {
       return next(new AppError("Not authorized", 403));

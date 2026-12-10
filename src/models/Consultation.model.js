@@ -18,6 +18,11 @@ const ConsultationSchema = new mongoose.Schema(
       required: false, // Not required for conference calls
     },
     // Support for conference calls
+    // Conference: the original caller / provider left while others continued,
+    // and when the caller→provider leg was settled (see utils/conferenceCall.js)
+    callerLeftAt: { type: Date, default: null },
+    providerLeftAt: { type: Date, default: null },
+    mainLegEndedAt: { type: Date, default: null },
     participants: [
       {
         userId: {
@@ -46,7 +51,8 @@ const ConsultationSchema = new mongoose.Schema(
         rate: { type: Number, default: 0 }, // their per-minute rate when added
         billingStartedAt: { type: Date, default: null }, // joined the call
         lastSeenAt: Date,
-        leftAt: { type: Date, default: null },
+        leftAt: { type: Date, default: null }, // this person left the call
+        legEndedAt: { type: Date, default: null }, // their paid leg stopped (they or their payer left)
         billingStarted: {
           type: Boolean,
           default: false,
