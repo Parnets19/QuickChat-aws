@@ -569,6 +569,13 @@ const startLiveStreamBillingMonitor = () => {
 // @access Private
 const startLiveStream = async (req, res, next) => {
   try {
+    // Hosting needs a registered account (streamer earnings go to a User)
+    if (req.user?.isGuest) {
+      return res.status(403).json({
+        success: false,
+        message: "Guests can't go live. Please create an account to host a live stream.",
+      });
+    }
     const userId = req.user._id;
     const { title, description, thumbnail, ratePerMinute } = req.body;
     

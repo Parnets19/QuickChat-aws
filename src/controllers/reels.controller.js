@@ -1,4 +1,14 @@
-const { Reel, ReelComment, User } = require('../models');
+const { Reel, ReelComment, User, Guest } = require('../models');
+
+// A comment written by a guest (no User account) shows as "Guest", not
+// "Anonymous". Guest profiles can't be opened.
+const GUEST_COMMENTER = (id) => ({ _id: id, fullName: 'Guest', profilePhoto: null, isGuest: true, canOpenProfile: false });
+const resolveGuestCommenters = async (ids) => {
+  const clean = [...new Set(ids.map(String))].filter(Boolean);
+  if (!clean.length || !Guest) return new Set();
+  const found = await Guest.find({ _id: { $in: clean } }).select('_id').lean().catch(() => []);
+  return new Set(found.map(g => String(g._id)));
+};
 const { AppError } = require('../middlewares/errorHandler');
 const { createNotification } = require('../utils/notifications');
 
@@ -407,7 +417,9 @@ const addComment = async (req, res, next) => {
 
       // Send notification to provider about new comment
       if (providerId !== userId.toString()) {
-        const commenter = await User.findById(userId, '_id fullName profilePhoto');
+        const commenter = req.user?.isGuest
+          ? GUEST_COMMENTER(userId)
+          : await User.findById(userId, '_id fullName profilePhoto');
         createNotification({
           userId: providerId,
           title: '💬 New Comment',
@@ -423,7 +435,9 @@ const addComment = async (req, res, next) => {
       }
 
       // Populate user info for the new comment
-      const user = await User.findById(userId, '_id fullName profilePhoto');
+      const user = req.user?.isGuest
+        ? GUEST_COMMENTER(userId)
+        : await User.findById(userId, '_id fullName profilePhoto');
       const populatedComment = { ...newComment, user, _id: new Date().getTime() };
 
       return res.status(201).json({ success: true, data: populatedComment });
@@ -436,13 +450,16 @@ const addComment = async (req, res, next) => {
       text,
     });
 
-    // Populate user info
-    const populatedComment = await ReelComment.findById(comment._id).populate('user', '_id fullName profilePhoto');
+    // Populate user info (guests aren't Users, so fill them in ourselves)
+    let populatedComment = await ReelComment.findById(comment._id).populate('user', '_id fullName profilePhoto');
+    if (req.user?.isGuest) {
+      populatedComment = { ...populatedComment.toObject(), user: GUEST_COMMENTER(userId) };
+    }
 
     // Send notification to reel owner about new comment
     const reelForNotif = await Reel.findById(reelId).select('user');
     if (reelForNotif?.user && reelForNotif.user.toString() !== userId.toString()) {
-      const commenter = await User.findById(userId).select('fullName');
+      const commenter = req.user?.isGuest ? { fullName: 'A guest' } : await User.findById(userId).select('fullName');
       createNotification({
         userId: reelForNotif.user.toString(),
         title: '💬 New Comment',
@@ -507,6 +524,10 @@ const getReelComments = async (req, res, next) => {
       const users = await User.find({ _id: { $in: userIds } }, '_id fullName profilePhoto isServiceProvider providerVerificationStatus isProfileHidden status').lean();
       const userMap = {};
       users.forEach(u => userMap[u._id.toString()] = publicCommenter(u));
+      // Commenters not found as Users: guests
+      const missing = userIds.map(id => String(id?._id || id)).filter(id => !userMap[id]);
+      const guestIds = await resolveGuestCommenters(missing);
+      guestIds.forEach(id => { userMap[id] = GUEST_COMMENTER(id); });
 
       const populatedComments = comments.map((c, i) => {
         // Handle both Mongoose subdocuments and plain objects
@@ -525,12 +546,21 @@ const getReelComments = async (req, res, next) => {
 
     // Handle regular reel
     const comments = await ReelComment.find({ reel: reelId })
-      .populate('user', '_id fullName profilePhoto isServiceProvider providerVerificationStatus isProfileHidden status')
       .sort({ createdAt: -1 })
       .lean();
+    // Look commenters up ourselves: populate() drops guest IDs (not Users)
+    const ids = comments.map(c => String(c.user));
+    const users = await User.find({ _id: { $in: ids } }, '_id fullName profilePhoto isServiceProvider providerVerificationStatus isProfileHidden status').lean();
+    const byId = {};
+    users.forEach(u => { byId[String(u._id)] = publicCommenter(u); });
+    const guestIds = await resolveGuestCommenters(ids.filter(id => !byId[id]));
     res.status(200).json({
       success: true,
-      data: comments.map(c => ({ ...c, user: c.user ? publicCommenter(c.user) : { fullName: 'Anonymous' } })),
+      data: comments.map(c => {
+        const id = String(c.user);
+        const user = byId[id] || (guestIds.has(id) ? GUEST_COMMENTER(id) : { fullName: 'Anonymous' });
+        return { ...c, user };
+      }),
     });
   } catch (error) {
     next(error);
