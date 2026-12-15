@@ -65,6 +65,59 @@ router.get("/balance", protect, async (req, res) => {
   }
 });
 
+// GET /api/wallet/summary - Lifetime totals for the Wallet & Transactions report
+// Recharged: wallet top-ups. Referral: referral credits. Credited: all money in
+// (includes recharges, referral credits, earnings, refunds). Debited: all money out.
+router.get("/summary", protect, async (req, res) => {
+  try {
+    const mongoose = require("mongoose");
+    const userId = req.user.id || req.user._id;
+    const isGuest = req.user.isGuest;
+    const owner = isGuest
+      ? await Guest.findById(userId).select("wallet")
+      : await User.findById(userId).select("wallet");
+    if (!owner) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+    const oid = new mongoose.Types.ObjectId(String(userId));
+    const CREDIT = ["earning", "deposit", "credit", "bonus", "refund", "wallet_credit"];
+    const DEBIT = ["debit", "withdrawal", "penalty", "consultation_payment", "wallet_debit", "payout"];
+    const abs = { $abs: { $ifNull: ["$amount", 0] } };
+    const sumIf = (cond) => ({ $sum: { $cond: [cond, abs, 0] } });
+    const [row] = await Transaction.aggregate([
+      { $match: { $or: [{ user: oid }, { userId: oid }], status: "completed" } },
+      {
+        $group: {
+          _id: null,
+          recharged: sumIf({ $eq: ["$category", "deposit"] }),
+          // Referral credits are saved as type "bonus" with a "Referral credit" description
+          referral: sumIf({
+            $and: [
+              { $in: ["$type", CREDIT] },
+              { $regexMatch: { input: { $ifNull: ["$description", ""] }, regex: "referral", options: "i" } },
+            ],
+          }),
+          credited: sumIf({ $in: ["$type", CREDIT] }),
+          debited: sumIf({ $in: ["$type", DEBIT] }),
+        },
+      },
+    ]);
+    const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    res.json({
+      success: true,
+      data: {
+        recharged: round(row?.recharged),
+        referral: round(row?.referral),
+        credited: round(row?.credited),
+        debited: round(row?.debited),
+        balance: round(owner.wallet),
+      },
+    });
+  } catch (error) {
+    console.error("❌ WALLET SUMMARY ERROR:", error);
+    res.status(500).json({ success: false, message: "Server error" });
+  }
+});
 // GET /api/wallet/withdrawal-history - Get withdrawal history
 router.get("/withdrawal-history", protect, async (req, res) => {
   try {
