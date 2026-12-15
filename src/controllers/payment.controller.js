@@ -144,10 +144,38 @@ const getWalletBalance = async (req, res, next) => {
 // @access  Private
 const getTransactions = async (req, res, next) => {
   try {
-    const { page = 1, limit = 20, category } = req.query;
+    const { page = 1, limit = 20, category, filter } = req.query;
 
     const query = { user: req.user?._id };
     if (category) query.category = category;
+
+    // Filter chips on the Wallet & Transactions screen.
+    // Same definitions as the "Report of Total" (GET /api/wallet/summary).
+    const CREDIT = ['earning', 'deposit', 'credit', 'bonus', 'refund', 'wallet_credit'];
+    const DEBIT = ['debit', 'withdrawal', 'penalty', 'consultation_payment', 'wallet_debit', 'payout'];
+    switch (filter) {
+      case 'earnings':
+        query.type = 'earning';
+        break;
+      case 'withdrawals':
+        query.type = { $in: ['withdrawal', 'payout'] };
+        break;
+      case 'recharged':
+        query.category = 'deposit';
+        break;
+      case 'referral':
+        query.type = { $in: CREDIT };
+        query.description = { $regex: 'referral', $options: 'i' };
+        break;
+      case 'credited':
+        query.type = { $in: CREDIT };
+        break;
+      case 'debited':
+        query.type = { $in: DEBIT };
+        break;
+      default:
+        break;
+    }
 
     const transactions = await Transaction.find(query)
       .sort({ createdAt: -1 })
