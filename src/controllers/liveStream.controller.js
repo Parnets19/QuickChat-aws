@@ -1136,7 +1136,7 @@ const getLiveStreamHistory = async (req, res, next) => {
     const skip = (parseInt(page) - 1) * parseInt(limit);
 
     // Streams the user hosted
-    const hostedStreams = await LiveStream.find({ streamer: userId })
+    const hostedStreams = await LiveStream.find({ streamer: userId, deletedFor: { $ne: String(userId) } })
       .populate('streamer', 'fullName profilePhoto')
       .sort({ startedAt: -1 })
       .skip(skip)
@@ -1147,6 +1147,7 @@ const getLiveStreamHistory = async (req, res, next) => {
       'viewers.user': userId,
       // Exclude streams where the user is also the streamer (already in hostedStreams)
       streamer: { $ne: userId },
+      deletedFor: { $ne: String(userId) },
     })
       .populate('streamer', 'fullName profilePhoto')
       .sort({ startedAt: -1 })
@@ -1191,7 +1192,35 @@ const getLiveStreamHistory = async (req, res, next) => {
   }
 };
 
+// @desc    Remove live streams from the current user's own history
+// @route   POST /api/livestream/delete-history
+// @access  Private
+// Body: { ids: string[] }
+const deleteLiveHistory = async (req, res, next) => {
+  try {
+    const userId = String(req.user._id);
+    const { ids } = req.body || {};
+    const mongoose = require('mongoose');
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 500) {
+      return res.status(400).json({ success: false, message: 'ids must be a non-empty array (max 500)' });
+    }
+    const validIds = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    const result = await LiveStream.updateMany(
+      {
+        _id: { $in: validIds },
+        isActive: { $ne: true },
+        $or: [{ streamer: req.user._id }, { 'viewers.user': req.user._id }],
+      },
+      { $addToSet: { deletedFor: userId } }
+    );
+    res.status(200).json({ success: true, data: { deleted: result.modifiedCount ?? result.nModified ?? 0 } });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
+  deleteLiveHistory,
   startLiveStream,
   endLiveStream,
   joinLiveStream,

@@ -28,6 +28,15 @@ const chatSchema = new mongoose.Schema({
     enum: ['active', 'archived', 'blocked'],
     default: 'active'
   },
+  // Per-user "delete chat". The chat is only hidden for that user; messages up to
+  // `at` are removed once both people have deleted it (see chat.controller deleteChats).
+  hiddenBy: [
+    {
+      _id: false,
+      user: { type: mongoose.Schema.Types.ObjectId },
+      at: { type: Date, default: Date.now }
+    }
+  ],
   createdAt: {
     type: Date,
     default: Date.now

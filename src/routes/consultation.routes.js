@@ -1,5 +1,6 @@
 const express = require("express");
 const {
+  deleteCallHistory,
   createConsultation,
   getConsultation,
   getMyConsultations,
@@ -21,6 +22,7 @@ const router = express.Router();
 router.use(protect);
 
 router.post("/", createConsultation);
+router.post("/delete-history", deleteCallHistory);
 router.get("/", getMyConsultations);
 router.get("/history", getConsultationHistory);
 router.get("/guest-history", getGuestConsultationHistory);

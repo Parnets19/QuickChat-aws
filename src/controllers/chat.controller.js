@@ -5,6 +5,13 @@ const { uploadToCloudinary } = require("../utils/cloudinary");
 // @desc    Send a chat message
 // @route   POST /api/chat/send
 // @access  Private (User/Guest)
+// Time the given user deleted this chat (null if they haven't)
+const getHiddenAt = (chat, userId) => {
+  const entry = (chat.hiddenBy || []).find(
+    (h) => h.user && h.user.toString() === userId.toString()
+  );
+  return entry ? entry.at : null;
+};
 const sendMessage = async (req, res, next) => {
   try {
     const { chatId, providerId, message } = req.body;
@@ -423,7 +430,11 @@ const getChatHistory = async (req, res, next) => {
 
     // Get messages with pagination - now with stored sender info
     const skip = (page - 1) * limit;
-    const messages = await ChatMessage.find({ chat: chat._id })
+    // Messages the user deleted ("delete chat") stay hidden for them
+    const hiddenAt = getHiddenAt(chat, userId);
+    const messageFilter = { chat: chat._id };
+    if (hiddenAt) messageFilter.timestamp = { $gt: hiddenAt };
+    const messages = await ChatMessage.find(messageFilter)
       .sort({ timestamp: -1 })
       .skip(skip)
       .limit(parseInt(limit));
@@ -448,7 +459,7 @@ const getChatHistory = async (req, res, next) => {
       return messageObj;
     });
 
-    const total = await ChatMessage.countDocuments({ chat: chat._id });
+    const total = await ChatMessage.countDocuments(messageFilter);
 
     // Don't automatically mark messages as read when loading chat history
     // Messages should only be marked as read when user explicitly opens the chat
@@ -601,8 +612,13 @@ const getChatList = async (req, res, next) => {
       $or: [{ user: userId }, { provider: userId }],
     }).sort({ lastMessageTime: -1 });
 
+    // Chats the user deleted stay hidden until a newer message arrives
+    const visibleChats = chats.filter((chat) => {
+      const hiddenAt = getHiddenAt(chat, userId);
+      return !hiddenAt || (chat.lastMessageTime && chat.lastMessageTime > hiddenAt);
+    });
     const chatList = await Promise.all(
-      chats.map(async (chat) => {
+      visibleChats.map(async (chat) => {
         const isUserTheClient = chat.user.toString() === userId.toString();
         const otherUserId = isUserTheClient ? chat.provider : chat.user;
 
@@ -646,11 +662,14 @@ const getChatList = async (req, res, next) => {
         }
 
         // Calculate unread message count for this chat
-        const unreadCount = await ChatMessage.countDocuments({
+        const hiddenAtForUnread = getHiddenAt(chat, userId);
+        const unreadFilter = {
           chat: chat._id,
           sender: { $ne: userObjectId },
           status: { $in: ["sent", "delivered"] },
-        });
+        };
+        if (hiddenAtForUnread) unreadFilter.timestamp = { $gt: hiddenAtForUnread };
+        const unreadCount = await ChatMessage.countDocuments(unreadFilter);
 
         // Get last message details (sender + status) for tick marks in chat list
         let lastMessageSender = null;
@@ -989,7 +1008,53 @@ const sendFileMessage = async (req, res, next) => {
   }
 };
 
+// @desc    Delete one or more chats for the current user
+// @route   POST /api/chat/delete
+// @access  Private
+// Body: { chatIds: string[] }
+// The chat disappears for this user only. Once both people have deleted it, the
+// messages both sides have deleted are removed from the database to free space.
+const deleteChats = async (req, res, next) => {
+  try {
+    const userId = req.user.id || req.user._id;
+    const { chatIds } = req.body || {};
+    const mongoose = require("mongoose");
+    if (!Array.isArray(chatIds) || chatIds.length === 0 || chatIds.length > 500) {
+      return next(new AppError("chatIds must be a non-empty array (max 500)", 400));
+    }
+    const validIds = chatIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    const chats = await Chat.find({
+      _id: { $in: validIds },
+      $or: [{ user: userId }, { provider: userId }],
+    });
+    const now = new Date();
+    let deleted = 0;
+    for (const chat of chats) {
+      chat.hiddenBy = (chat.hiddenBy || []).filter(
+        (h) => !(h.user && h.user.toString() === userId.toString())
+      );
+      chat.hiddenBy.push({ user: userId, at: now });
+      await chat.save();
+      deleted += 1;
+      // Both people deleted: remove messages older than the earlier deletion time
+      const bothIds = [chat.user.toString(), chat.provider.toString()];
+      const entries = bothIds.map((id) =>
+        chat.hiddenBy.find((h) => h.user && h.user.toString() === id)
+      );
+      if (entries.every(Boolean)) {
+        const cutoff = new Date(Math.min(...entries.map((e) => new Date(e.at).getTime())));
+        await ChatMessage.deleteMany({ chat: chat._id, timestamp: { $lte: cutoff } });
+        const remaining = await ChatMessage.countDocuments({ chat: chat._id });
+        if (remaining === 0) await Chat.deleteOne({ _id: chat._id });
+      }
+    }
+    res.status(200).json({ success: true, data: { deleted } });
+  } catch (error) {
+    next(error);
+  }
+};
 module.exports = {
+  deleteChats,
   sendMessage,
   sendFileMessage,
   getChatHistory,

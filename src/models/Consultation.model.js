@@ -20,6 +20,9 @@ const ConsultationSchema = new mongoose.Schema(
     // Support for conference calls
     // Conference: the original caller / provider left while others continued,
     // and when the caller→provider leg was settled (see utils/conferenceCall.js)
+    // User ids (as strings) who removed this call from their own call history.
+    // The record itself is kept: it backs billing, earnings and reports.
+    deletedFor: { type: [String], default: [] },
     callerLeftAt: { type: Date, default: null },
     providerLeftAt: { type: Date, default: null },
     mainLegEndedAt: { type: Date, default: null },

@@ -10,6 +10,7 @@ const {
   getChatList,
   createOrGetChat,
   markMessagesAsRead,
+  deleteChats,
 } = require("../controllers/chat.controller");
 
 const router = express.Router();
@@ -26,5 +27,6 @@ router.put("/notifications/:notificationId/read", markNotificationAsRead);
 router.get("/list", getChatList);
 router.post("/create", createOrGetChat);
 router.post("/mark-read", markMessagesAsRead);
+router.post("/delete", deleteChats);
 
 module.exports = router;

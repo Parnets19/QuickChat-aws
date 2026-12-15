@@ -734,6 +734,10 @@ const getMyConsultations = async (req, res, next) => {
       query.status = status;
     }
 
+    // Call-history screens pass excludeDeleted=true to hide calls the user deleted
+    if (req.query.excludeDeleted === "true" && userIdString) {
+      query.deletedFor = { $ne: userIdString };
+    }
     // Filter by consultation type (e.g. "audio,video" or "audio")
     if (type) {
       const types = type.split(',').map(t => t.trim()).filter(Boolean);
@@ -767,6 +771,43 @@ const getMyConsultations = async (req, res, next) => {
   }
 };
 
+// @desc    Remove calls from the current user's own call history
+// @route   POST /api/consultations/delete-history
+// @access  Private
+// Body: { ids: string[] }
+const deleteCallHistory = async (req, res, next) => {
+  try {
+    const userIdString = req.user?.isGuest
+      ? String(req.user.id)
+      : req.user?._id?.toString();
+    const { ids } = req.body || {};
+    const mongoose = require("mongoose");
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 500) {
+      return next(new AppError("ids must be a non-empty array (max 500)", 400));
+    }
+    const validIds = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    // Only calls the user took part in, and never ones still in progress
+    const result = await Consultation.updateMany(
+      {
+        _id: { $in: validIds },
+        status: { $nin: ["ongoing", "pending"] },
+        $or: [
+          { user: userIdString },
+          { user: req.user?._id },
+          { provider: req.user?._id },
+          { "participants.userId": userIdString },
+        ],
+      },
+      { $addToSet: { deletedFor: userIdString } }
+    );
+    res.status(200).json({
+      success: true,
+      data: { deleted: result.modifiedCount ?? result.nModified ?? 0 },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
 // @desc    Get consultation history
 // @route   GET /api/consultations/history
 // @access  Private
@@ -1820,6 +1861,7 @@ const getConsultationParticipants = async (req, res, next) => {
 };
 
 module.exports = {
+  deleteCallHistory,
   createConsultation,
   getConsultation,
   getMyConsultations,

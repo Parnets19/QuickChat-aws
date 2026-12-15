@@ -1,5 +1,6 @@
 const express = require("express");
 const {
+  deleteLiveHistory,
   startLiveStream,
   endLiveStream,
   joinLiveStream,
@@ -21,6 +22,7 @@ router.get("/", getLiveStreams);
 router.use(protect);
 // History must be registered BEFORE "/:id" to avoid Express treating "history" as an id param
 router.get("/history", getLiveStreamHistory);
+router.post("/delete-history", deleteLiveHistory);
 router.get("/:id", getLiveStream);
 router.post("/start", startLiveStream);
 router.put("/:id/end", endLiveStream);

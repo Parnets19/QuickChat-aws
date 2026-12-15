@@ -18,6 +18,8 @@ const LiveStreamSchema = new mongoose.Schema(
       maxlength: 2000,
     },
     thumbnail: String,
+    // User ids (as strings) who removed this stream from their own history
+    deletedFor: { type: [String], default: [] },
     isActive: {
       type: Boolean,
       default: false,
