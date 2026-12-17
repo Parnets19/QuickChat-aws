@@ -3,6 +3,7 @@ const router = express.Router();
 const adminController = require('../controllers/admin.controller');
 const adminGuestController = require('../controllers/adminGuest.controller');
 const adminExportController = require('../controllers/adminExport.controller');
+const adminReferralController = require('../controllers/adminReferral.controller');
 const broadcastController = require('../controllers/broadcastNotification.controller');
 const { protect, adminOnly } = require('../middlewares/auth');
 
@@ -118,6 +119,9 @@ router.get('/commissions/platform-fees', adminController.getPlatformFees);
 router.put('/commissions/platform-fees', adminController.updatePlatformFees);
 router.get('/commissions/tiered', adminController.getTieredCommissions);
 router.put('/commissions/tiered', adminController.updateTieredCommissions);
+
+// Referrals: who referred whom
+router.get('/referrals', adminReferralController.getReferrals);
 
 // KYC management routes
 router.get('/kyc', adminController.getKycRequests);
