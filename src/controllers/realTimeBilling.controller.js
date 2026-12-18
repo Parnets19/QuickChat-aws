@@ -2357,7 +2357,7 @@ const createBillingTransactions = async (
       category: "consultation",
       amount: amount,
       balance: user.wallet,
-      description: `Consultation payment - ${consultation.type} with ${provider.fullName}`,
+      description: `Call payment - ${consultation.type} with ${provider.fullName}`,
       status: "completed",
       consultationId: consultation._id,
       transactionId: `PAY_${Date.now()}_${Math.random()
@@ -2381,7 +2381,7 @@ const createBillingTransactions = async (
       category: "consultation",
       amount: providerEarnings,
       balance: provider.wallet,
-      description: `Consultation earning - ${consultation.type} consultation`,
+      description: `Call earning - ${consultation.type} call`,
       status: "completed",
       consultationId: consultation._id,
       transactionId: `EARN_${Date.now()}_${Math.random()

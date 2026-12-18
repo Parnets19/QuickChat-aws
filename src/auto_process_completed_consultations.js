@@ -155,7 +155,7 @@ async function autoProcessCompletedConsultations() {
             description: `${
               consultation.type.charAt(0).toUpperCase() +
               consultation.type.slice(1)
-            } Consultation - ${client.fullName || client.name}`,
+            } Call - ${client.fullName || client.name}`,
             consultationId: consultation._id,
             transactionId: `AUTO_PROVIDER_${Date.now()}_${Math.random()
               .toString(36)

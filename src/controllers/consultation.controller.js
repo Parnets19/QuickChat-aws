@@ -1013,7 +1013,7 @@ const endConsultation = async (req, res, next) => {
           `${
             consultation.type.charAt(0).toUpperCase() +
             consultation.type.slice(1)
-          } Consultation - ${clientName}`,
+          } Call - ${clientName}`,
           {
             clientName,
             consultationType: consultation.type,
