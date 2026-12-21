@@ -17,8 +17,11 @@ const ProfileEditLogSchema = new mongoose.Schema(
         kind: String,
         oldValue: mongoose.Schema.Types.Mixed,
         newValue: mongoose.Schema.Types.Mixed,
-        added: [String],
-        removed: [String],
+        // Only list changes have these. `default: undefined` stops Mongoose
+        // from adding empty lists to every change (which made text changes
+        // look like list changes in the admin page).
+        added: { type: [String], default: undefined },
+        removed: { type: [String], default: undefined },
         _id: false,
       },
     ],
