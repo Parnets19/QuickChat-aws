@@ -3,6 +3,7 @@ const Notification = require("../models/Notification.model");
 const { AppError } = require("../middlewares/errorHandler");
 const { createAdminNotification } = require("../utils/notifications");
 const { uploadToCloudinary } = require("../utils/cloudinary");
+const { recordProfileEdit } = require("../utils/profileEditLog");
 const {
   MAX_PROFESSIONAL_CERTIFICATES,
   getCertificateList,
@@ -181,51 +182,16 @@ const updateProfile = async (req, res, next) => {
       runValidators: true,
     });
 
-    // Log profile changes (fire-and-forget)
-    if (oldUser && Object.keys(updateData).length > 0) {
-      const ProfileEditLog = require('../models/ProfileEditLog.model');
-      // Only compare fields the user explicitly submitted, not injected KYC fields
-      const KYC_INJECTED = ['providerVerificationStatus', 'isProfileHidden', 'verificationNotes', 'verifiedAt', 'verifiedBy'];
-      const changes = [];
-      for (const field of Object.keys(updateData)) {
-        if (KYC_INJECTED.includes(field)) continue;
-        const oldVal = oldUser[field];
-        const newVal = updateData[field];
-
-        // Normalize dates: compare only the date portion (YYYY-MM-DD)
-        // to avoid false positives when DB returns a full ISO timestamp
-        // but the client sends a plain date string.
-        const normalize = (v) => {
-          if (!v && v !== 0) return '';
-          if (v instanceof Date || (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v))) {
-            return new Date(v).toISOString().split('T')[0];
-          }
-          if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
-          return JSON.stringify(v);
-        };
-
-        const oldStr = normalize(oldVal);
-        const newStr = normalize(newVal);
-        if (oldStr !== newStr) {
-          changes.push({
-            field,
-            oldValue: oldVal || null,
-            newValue: newVal || null,
-          });
-        }
-      }
-      if (changes.length > 0) {
-        ProfileEditLog.create({
-          user: user._id,
-          userName: user.fullName,
-          userMobile: user.mobile,
-          changes,
-          ip: req.ip || req.headers['x-forwarded-for'] || '',
-          userAgent: req.headers['user-agent'] || '',
-        }).catch(err => console.error('ProfileEditLog error:', err));
-      }
+    // Log per-field diffs (fire-and-forget, never throws)
+    if (oldUser && user) {
+      recordProfileEdit({
+        req,
+        user,
+        before: oldUser,
+        after: user,
+        fields: [...allowedFields, 'professionCategory', 'professionCategoryOther'],
+      });
     }
-
     if (resubmissionUpdates) notifyKycResubmission(req.io, user);
 
     // Notify admin about the profile update (fire-and-forget)
@@ -275,11 +241,13 @@ const uploadProfilePhoto = async (req, res, next) => {
 
     // If user is authenticated, update their profile
     if (req.user?._id) {
+      const photoBefore = await User.findById(req.user._id).select('profilePhoto').lean().catch(() => null);
       const user = await User.findByIdAndUpdate(
         req.user._id,
         { profilePhoto: result.url },
         { new: true }
       );
+      if (user) recordProfileEdit({ req, user, before: photoBefore || {}, after: user, fields: ['profilePhoto'] });
       console.log(
         "🔍 Upload Debug - User updated:",
         user.fullName,
@@ -385,6 +353,7 @@ const uploadProfessionalCertificate = async (req, res, next) => {
 
     const userId = req.user?._id;
     const limitMessage = `You can have at most ${MAX_PROFESSIONAL_CERTIFICATES} professional certificates.`;
+    let certBefore = null;
 
     // Check the limit before spending a Cloudinary upload on it.
     if (userId) {
@@ -392,6 +361,7 @@ const uploadProfessionalCertificate = async (req, res, next) => {
         'professionalCertificate professionalCertificates'
       );
       if (!existing) return next(new AppError('User not found', 404));
+      certBefore = { professionalCertificates: getCertificateList(existing) };
       if (countActiveCertificates(getCertificateList(existing)) >= MAX_PROFESSIONAL_CERTIFICATES) {
         return next(new AppError(limitMessage, 400));
       }
@@ -482,6 +452,13 @@ const uploadProfessionalCertificate = async (req, res, next) => {
       );
     }
 
+    recordProfileEdit({
+      req,
+      user: updated,
+      before: certBefore || {},
+      after: { professionalCertificates: updated.professionalCertificates },
+      fields: ['professionalCertificates'],
+    });
     createAdminNotification({
       title: 'New Certificate for Review',
       message: `${updated.fullName || 'A provider'} added a professional certificate. Review it in KYC.`,
@@ -560,6 +537,7 @@ const uploadPortfolio = async (req, res, next) => {
     if (req.user?._id) {
       const user = await User.findById(req.user._id);
 
+      const portfolioBefore = { portfolioMedia: user.toObject().portfolioMedia || [] };
       if (!user.portfolioMedia) {
         user.portfolioMedia = [];
       }
@@ -581,6 +559,7 @@ const uploadPortfolio = async (req, res, next) => {
       });
 
       await user.save();
+      recordProfileEdit({ req, user, before: portfolioBefore, after: user, fields: ['portfolioMedia'] });
       console.log('✅ Portfolio added to user profile');
     }
 
@@ -642,6 +621,10 @@ const becomeProvider = async (req, res, next) => {
       );
     }
 
+    const becomeBefore = await User.findById(req.user?._id)
+      .select('serviceCategories consultationModes rates availability')
+      .lean()
+      .catch(() => null);
     const user = await User.findByIdAndUpdate(
       req.user?._id,
       {
@@ -654,6 +637,7 @@ const becomeProvider = async (req, res, next) => {
       },
       { new: true }
     );
+    if (user) recordProfileEdit({ req, user, before: becomeBefore || {}, after: user, fields: ['serviceCategories', 'consultationModes', 'rates', 'availability'] });
 
     res.status(200).json({
       success: true,
@@ -839,45 +823,14 @@ const updateProviderSettings = async (req, res, next) => {
 
     if (resubmissionUpdates) notifyKycResubmission(req.io, updatedUser);
 
-    // Log provider settings changes (fire-and-forget)
-    const ProfileEditLog = require('../models/ProfileEditLog.model');
-    const provChanges = [];
-    const oldData = currentUser.toObject();
-    const fieldsToCheck = [...allowedFields, 'rates'];
-
-    const normalizeVal = (v) => {
-      if (!v && v !== 0) return '';
-      if (v instanceof Date || (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v))) {
-        return new Date(v).toISOString().split('T')[0];
-      }
-      if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
-      return JSON.stringify(v);
-    };
-
-    for (const field of fieldsToCheck) {
-      const oldVal = oldData[field];
-      const newVal = updatedUser[field];
-      const oldStr = normalizeVal(oldVal);
-      const newStr = normalizeVal(newVal);
-      if (oldStr !== newStr) {
-        provChanges.push({
-          field,
-          oldValue: oldVal || null,
-          newValue: newVal || null,
-        });
-      }
-    }
-    if (provChanges.length > 0) {
-      ProfileEditLog.create({
-        user: updatedUser._id,
-        userName: updatedUser.fullName,
-        userMobile: updatedUser.mobile,
-        changes: provChanges,
-        ip: req.ip || req.headers['x-forwarded-for'] || '',
-        userAgent: req.headers['user-agent'] || '',
-      }).catch(err => console.error('ProfileEditLog error:', err));
-    }
-
+    // Log per-field diffs (fire-and-forget, never throws)
+    recordProfileEdit({
+      req,
+      user: updatedUser,
+      before: currentUser,
+      after: updatedUser,
+      fields: [...allowedFields, 'rates'],
+    });
     // Notify admin about the provider settings update (fire-and-forget)
     createAdminNotification({
       title: 'Provider Settings Updated',
@@ -1245,6 +1198,7 @@ const updateBankDetails = async (req, res, next) => {
       return next(new AppError("Account number, account holder name, and bank name are required", 400));
     }
 
+    const bankBefore = await User.findById(req.user?._id).select('bankDetails').lean().catch(() => null);
     const user = await User.findByIdAndUpdate(
       req.user?._id,
       {
@@ -1257,7 +1211,7 @@ const updateBankDetails = async (req, res, next) => {
       },
       { new: true }
     );
-
+    if (user) recordProfileEdit({ req, user, before: bankBefore || {}, after: user, fields: ['bankDetails'] });
     res.status(200).json({
       success: true,
       message: "Bank details updated successfully",
@@ -1914,6 +1868,7 @@ const updateDocument = async (req, res, next) => {
     }
 
     const user = await User.findById(req.user._id);
+    const docBefore = { profilePhoto: user.profilePhoto, portfolioMedia: user.toObject().portfolioMedia || [] };
 
     // Update the appropriate document based on documentId
     if (documentId === "profile-photo") {
@@ -1948,6 +1903,7 @@ const updateDocument = async (req, res, next) => {
     const resubmissionUpdates = getKycResubmissionUpdates(user, isKycDocument);
     if (resubmissionUpdates) Object.assign(user, resubmissionUpdates);
     await user.save();
+    recordProfileEdit({ req, user, before: docBefore, after: user, fields: ['profilePhoto', 'portfolioMedia'] });
     if (resubmissionUpdates) notifyKycResubmission(req.io, user);
 
     res.status(200).json({
@@ -1974,6 +1930,7 @@ const deleteDocument = async (req, res, next) => {
       return next(new AppError("User not found", 404));
     }
 
+    const docBefore = { profilePhoto: user.profilePhoto, portfolioMedia: user.toObject().portfolioMedia || [] };
     // Delete the appropriate document based on documentId
     if (documentId === "profile-photo") {
       user.profilePhoto = null;
@@ -2003,6 +1960,7 @@ const deleteDocument = async (req, res, next) => {
     }
 
     await user.save();
+    recordProfileEdit({ req, user, before: docBefore, after: user, fields: ['profilePhoto', 'portfolioMedia'] });
 
     res.status(200).json({
       success: true,

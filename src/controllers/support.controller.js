@@ -565,7 +565,7 @@ const getAllChats = async (req, res, next) => {
     const query = status ? { status } : {};
 
     const chats = await SupportChat.find(query)
-      .populate('user', 'fullName email mobile profilePhoto')
+      .populate('user', 'fullName email mobile profilePhoto userCode')
       .sort({ lastMessageAt: -1 })
       .skip((parseInt(page) - 1) * parseInt(limit))
       .limit(parseInt(limit));

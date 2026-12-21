@@ -4,6 +4,7 @@ const adminController = require('../controllers/admin.controller');
 const adminGuestController = require('../controllers/adminGuest.controller');
 const adminExportController = require('../controllers/adminExport.controller');
 const adminReferralController = require('../controllers/adminReferral.controller');
+const adminDeletedUsersController = require('../controllers/adminDeletedUsers.controller');
 const broadcastController = require('../controllers/broadcastNotification.controller');
 const { protect, adminOnly } = require('../middlewares/auth');
 
@@ -38,6 +39,47 @@ router.put('/providers/:id/status', adminController.updateProviderStatus);
 router.put('/providers/:id/visibility', adminController.toggleProviderVisibility);
 router.put('/providers/:id/recommended', adminController.toggleProviderRecommended);
 
+// Remove one portfolio image from a user's profile (atomic $pull by subdocument _id)
+router.delete('/users/:id/portfolio-media/:mediaId', async (req, res, next) => {
+  try {
+    const mongoose = require('mongoose');
+    const User = require('../models/User.model');
+    const { id, mediaId } = req.params;
+    if (!mongoose.isValidObjectId(id) || !mongoose.isValidObjectId(mediaId)) {
+      return res.status(400).json({ success: false, message: 'Invalid id' });
+    }
+    const result = await User.updateOne(
+      { _id: id, portfolioMedia: { $elemMatch: { _id: mediaId, type: { $ne: 'video' } } } },
+      { $pull: { portfolioMedia: { _id: mediaId } } }
+    );
+    if (!result.modifiedCount) return res.status(404).json({ success: false, message: 'Image not found' });
+    res.json({ success: true, message: 'Image removed from profile' });
+  } catch (error) { next(error); }
+});
+// Remove one portfolio link (matched by exact value, sent as ?link=)
+router.delete('/users/:id/portfolio-links', async (req, res, next) => {
+  try {
+    const mongoose = require('mongoose');
+    const User = require('../models/User.model');
+    const link = typeof req.query.link === 'string' ? req.query.link : '';
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid id' });
+    if (!link) return res.status(400).json({ success: false, message: 'link is required' });
+    const result = await User.updateOne({ _id: req.params.id, portfolioLinks: link }, { $pull: { portfolioLinks: link } });
+    if (!result.modifiedCount) return res.status(404).json({ success: false, message: 'Link not found' });
+    res.json({ success: true, message: 'Portfolio link removed' });
+  } catch (error) { next(error); }
+});
+// Remove a user's profile photo
+router.delete('/users/:id/profile-photo', async (req, res, next) => {
+  try {
+    const mongoose = require('mongoose');
+    const User = require('../models/User.model');
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid id' });
+    const result = await User.updateOne({ _id: req.params.id, profilePhoto: { $nin: [null, ''] } }, { $unset: { profilePhoto: 1 } });
+    if (!result.modifiedCount) return res.status(404).json({ success: false, message: 'Profile photo not found' });
+    res.json({ success: true, message: 'Profile photo removed' });
+  } catch (error) { next(error); }
+});
 // User delete (admin only)
 router.delete('/users/:id', async (req, res, next) => {
   try {
@@ -47,6 +89,10 @@ router.delete('/users/:id', async (req, res, next) => {
     const user = await User.findById(id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
 
+    // Save a full copy for the admin "Deleted Users" page BEFORE wiping anything
+    await require('../utils/archiveDeletedUser').archiveUserBeforeDelete(id, {
+      deletedBy: req.user._id, deletedByType: 'admin', reason: req.body?.reason || '',
+    });
     // Anonymize instead of hard delete (preserve financial audit trail)
     await User.findByIdAndUpdate(id, {
       $set: {
@@ -122,6 +168,10 @@ router.put('/commissions/tiered', adminController.updateTieredCommissions);
 
 // Referrals: who referred whom
 router.get('/referrals', adminReferralController.getReferrals);
+router.get('/referrals/export', adminReferralController.exportReferrals);
+// Deleted users (data saved before the account was wiped)
+router.get('/deleted-users', adminDeletedUsersController.getDeletedUsers);
+router.get('/deleted-users/:id', adminDeletedUsersController.getDeletedUserById);
 
 // KYC management routes
 router.get('/kyc', adminController.getKycRequests);
@@ -602,6 +652,7 @@ router.post('/guests/:id/add-money-v2', async (req, res, next) => {
 });
 router.get('/broadcast-notification/stats', broadcastController.getBroadcastStats);
 router.post('/broadcast-notification', broadcastController.sendBroadcastNotification);
+router.get('/users/lookup', broadcastController.lookupUsers);
 
 // Deletion requests — admin can view and approve/reject
 router.get('/deletion-requests', async (req, res, next) => {
@@ -622,6 +673,10 @@ router.post('/deletion-requests/:id/approve', async (req, res, next) => {
     const user = await User.findById(id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
 
+    // Save a full copy (incl. their deletion reason) BEFORE wiping anything
+    await require('../utils/archiveDeletedUser').archiveUserBeforeDelete(id, {
+      deletedBy: req.user._id, deletedByType: 'self', reason: user.deletionReason || '',
+    });
     await User.findByIdAndUpdate(id, {
       $set: {
         status: 'deleted', isDeleted: true, deletedAt: new Date(), deletedBy: req.user._id,
@@ -728,7 +783,13 @@ router.get('/reviews', async (req, res, next) => {
     const query = {};
     if (status !== 'all') query.status = status;
     if (rating) query.rating = parseInt(rating);
-
+    // User ID search (QC100001): match reviewer or provider across all pages.
+    const { looksLikeUserCode, findUserIdsByCode } = require('../utils/userSearch');
+    const searchIsUserCode = !!search && looksLikeUserCode(search);
+    if (searchIsUserCode) {
+      const codeIds = await findUserIdsByCode(User, search);
+      query.$or = [{ user: { $in: codeIds } }, { provider: { $in: codeIds } }];
+    }
     // Sort options
     const sortOptions = {
       newest: { createdAt: -1 },
@@ -738,8 +799,8 @@ router.get('/reviews', async (req, res, next) => {
     };
 
     let reviews = await Review.find(query)
-      .populate('user', 'fullName profilePhoto mobile')
-      .populate('provider', 'fullName profilePhoto profession')
+      .populate('user', 'fullName profilePhoto mobile userCode')
+      .populate('provider', 'fullName profilePhoto profession userCode')
       .populate('consultation', 'type duration totalAmount createdAt')
       .sort(sortOptions[sortBy] || sortOptions.newest)
       .skip((parseInt(page) - 1) * parseInt(limit))
@@ -747,7 +808,7 @@ router.get('/reviews', async (req, res, next) => {
       .lean();
 
     // Handle search filter on populated fields
-    if (search) {
+    if (search && !searchIsUserCode) {
       const s = search.toLowerCase();
       reviews = reviews.filter(r =>
         (r.user?.fullName || '').toLowerCase().includes(s) ||
@@ -830,7 +891,7 @@ router.get('/reels', async (req, res, next) => {
 
     // 1) Real Reel documents
     const reelDocs = await Reel.find({})
-      .populate('user', 'fullName profilePhoto profession')
+      .populate('user', 'fullName profilePhoto profession userCode')
       .lean();
 
     let items = reelDocs.map(r => ({ ...r, isProviderReel: false }));
@@ -842,7 +903,7 @@ router.get('/reels', async (req, res, next) => {
         { 'professionVideo.0': { $exists: true } },
         { 'portfolioMedia.0': { $exists: true } },
       ],
-    }).select('_id fullName profilePhoto profession professionVideo portfolioMedia').lean();
+    }).select('_id userCode fullName profilePhoto profession professionVideo portfolioMedia').lean();
 
     providers.forEach(provider => {
       (provider.professionVideo || []).forEach((video, index) => {
@@ -850,7 +911,7 @@ router.get('/reels', async (req, res, next) => {
         if (!url) return;
         items.push({
           _id: `provider:${provider._id}:profession:${index}`,
-          user: { _id: provider._id, fullName: provider.fullName, profilePhoto: provider.profilePhoto, profession: provider.profession },
+          user: { _id: provider._id, userCode: provider.userCode, fullName: provider.fullName, profilePhoto: provider.profilePhoto, profession: provider.profession },
           type: 'video',
           videoUrl: url,
           thumbnailUrl: (typeof video === 'object' && video.thumbnailUrl) || undefined,
@@ -872,7 +933,7 @@ router.get('/reels', async (req, res, next) => {
         if (mediaType !== 'video') return; // only moderate videos here
         items.push({
           _id: `provider:${provider._id}:portfolio:${index}`,
-          user: { _id: provider._id, fullName: provider.fullName, profilePhoto: provider.profilePhoto, profession: provider.profession },
+          user: { _id: provider._id, userCode: provider.userCode, fullName: provider.fullName, profilePhoto: provider.profilePhoto, profession: provider.profession },
           type: 'video',
           videoUrl: url,
           thumbnailUrl: (typeof media === 'object' && media.thumbnailUrl) || undefined,
@@ -898,6 +959,7 @@ router.get('/reels', async (req, res, next) => {
       items = items.filter(i =>
         (i.caption || '').toLowerCase().includes(s) ||
         (i.user?.fullName || '').toLowerCase().includes(s) ||
+        (i.user?.userCode || '').toLowerCase().includes(s) ||
         (i.tags || []).some(t => t.toLowerCase().includes(s))
       );
     }
@@ -1137,9 +1199,15 @@ router.get('/consultations', async (req, res, next) => {
     const query = {};
     if (status !== 'all') query.status = status;
     if (type !== 'all') query.type = type;
-
+    // User ID search (QC100001): match the user or provider across all pages.
+    const { looksLikeUserCode, findUserIdsByCode } = require('../utils/userSearch');
+    const searchIsUserCode = !!search && looksLikeUserCode(search);
+    if (searchIsUserCode) {
+      const codeIds = await findUserIdsByCode(User, search);
+      query.$or = [{ user: { $in: codeIds }, userType: { $ne: 'Guest' } }, { provider: { $in: codeIds } }];
+    }
     let consultations = await Consultation.find(query)
-      .populate('provider', 'fullName profilePhoto profession')
+      .populate('provider', 'fullName profilePhoto profession userCode')
       .sort({ createdAt: -1 })
       .skip((parseInt(page) - 1) * parseInt(limit))
       .limit(parseInt(limit))
@@ -1150,12 +1218,12 @@ router.get('/consultations', async (req, res, next) => {
     const guestIds = consultations.filter(c => c.userType === 'Guest' && c.user).map(c => c.user.toString());
 
     const [users, guests] = await Promise.all([
-      userIds.length > 0 ? User.find({ _id: { $in: userIds } }).select('fullName profilePhoto mobile').lean() : [],
+      userIds.length > 0 ? User.find({ _id: { $in: userIds } }).select('fullName profilePhoto mobile userCode').lean() : [],
       guestIds.length > 0 ? Guest.find({ _id: { $in: guestIds } }).select('name mobile').lean() : [],
     ]);
 
     const userMap = {};
-    users.forEach(u => { userMap[u._id.toString()] = { _id: u._id, fullName: u.fullName, profilePhoto: u.profilePhoto, mobile: u.mobile }; });
+    users.forEach(u => { userMap[u._id.toString()] = { _id: u._id, fullName: u.fullName, profilePhoto: u.profilePhoto, mobile: u.mobile, userCode: u.userCode }; });
     guests.forEach(g => { userMap[g._id.toString()] = { _id: g._id, fullName: g.name, profilePhoto: null, mobile: g.mobile, isGuest: true }; });
 
     // Attach resolved user data
@@ -1180,7 +1248,7 @@ router.get('/consultations', async (req, res, next) => {
       });
     }
 
-    if (search) {
+    if (search && !searchIsUserCode) {
       const s = search.toLowerCase();
       consultations = consultations.filter(c =>
         (c.user?.fullName || '').toLowerCase().includes(s) ||
@@ -1339,33 +1407,33 @@ router.get('/profile-edits/export', adminExportController.exportProfileEdits);
 router.get('/profile-edits', async (req, res, next) => {
   try {
     const ProfileEditLog = require('../models/ProfileEditLog.model');
-    const { page = 1, limit = 20, search, userId } = req.query;
-
-    const query = {};
-    if (userId) query.user = userId;
-    if (search) {
-      query.$or = [
-        { userName: { $regex: search, $options: 'i' } },
-        { userMobile: { $regex: search, $options: 'i' } },
-        { 'changes.field': { $regex: search, $options: 'i' } },
-      ];
-    }
-
-    const logs = await ProfileEditLog.find(query)
-      .populate('user', 'fullName profilePhoto mobile profession isServiceProvider')
-      .sort({ createdAt: -1 })
-      .skip((parseInt(page) - 1) * parseInt(limit))
-      .limit(parseInt(limit))
-      .lean();
-
-    const total = await ProfileEditLog.countDocuments(query);
-
+    const { buildProfileEditFilter } = require('../utils/profileEditLog');
+    const page = Math.max(parseInt(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
+    const query = await buildProfileEditFilter(req.query);
+    const [logs, total] = await Promise.all([
+      ProfileEditLog.find(query)
+        .populate('user', 'fullName email mobile profilePhoto userCode profession isServiceProvider')
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      ProfileEditLog.countDocuments(query),
+    ]);
+    // Old-format logs have no entity/action/source; fill defaults so the UI has one shape.
+    const data = logs.map((l) => ({
+      ...l,
+      entity: l.entity || 'profile',
+      action: l.action || 'update',
+      source: l.source || 'unknown',
+      userCode: l.user?.userCode || l.userCode || null,
+      changes: (l.changes || []).map((c) => ({ ...c, label: c.label || c.field })),
+    }));
     res.json({
       success: true,
-      data: logs,
-      pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / parseInt(limit)) },
+      data,
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });
   } catch (error) { next(error); }
 });
-
 module.exports = router;

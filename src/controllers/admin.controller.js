@@ -1,5 +1,6 @@
 const { creditReferralRewardOnKyc } = require('../utils/referralReward');
 const User = require('../models/User.model');
+const { escapeRegex, buildUserSearchClauses } = require('../utils/userSearch');
 const Consultation = require('../models/Consultation.model');
 const { sendStatusChangeNotification, sendVerificationNotification, sendProfileVisibilityNotification } = require('../utils/notifications');
 
@@ -12,47 +13,110 @@ const getAllProviders = async (req, res) => {
       search = '',
       status = 'all',
       role = 'all',
+      professionCategory = '',
+      userCode = '',
+      kyc = 'all',
+      visibility = 'all',
+      recommended = '',
       sortBy = 'createdAt',
       sortOrder = 'desc'
     } = req.query;
-
     // Build filter query
     const filter = {};
-    
     // Role filter
     if (role === 'provider') {
       filter.isServiceProvider = true;
     } else if (role === 'user') {
       filter.isServiceProvider = false;
     }
-
     // Status filter
     if (status !== 'all') {
       filter.status = status;
     }
-
-    // Search filter
-    if (search) {
-      filter.$or = [
-        { fullName: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-        { mobile: { $regex: search, $options: 'i' } },
-        { profession: { $regex: search, $options: 'i' } }
-      ];
+    // Professional category (exact value from PROFESSION_CATEGORIES)
+    if (professionCategory && professionCategory !== 'all') {
+      const cat = String(professionCategory);
+      if (cat === 'none') {
+        filter.$and = (filter.$and || []).concat([{ $or: [{ professionCategory: null }, { professionCategory: '' }, { professionCategory: { $exists: false } }] }]);
+      } else {
+        filter.professionCategory = cat;
+      }
     }
-
-    // Build sort object
-    const sort = {};
-    sort[sortBy] = sortOrder === 'desc' ? -1 : 1;
-
+    // User ID (case-insensitive, partial allowed)
+    if (userCode) {
+      filter.userCode = { $regex: escapeRegex(String(userCode).trim().slice(0, 40)), $options: 'i' };
+    }
+    // KYC / verification status
+    if (kyc && kyc !== 'all') {
+      if (kyc === 'none') {
+        filter.$and = (filter.$and || []).concat([{ $or: [{ providerVerificationStatus: null }, { providerVerificationStatus: '' }, { providerVerificationStatus: { $exists: false } }] }]);
+      } else {
+        filter.providerVerificationStatus = String(kyc);
+      }
+    }
+    if (visibility === 'hidden') filter.isProfileHidden = true;
+    else if (visibility === 'visible') filter.isProfileHidden = { $ne: true };
+    if (recommended === 'true' || recommended === true) filter.isRecommended = true;
+    // Search filter: name, email, mobile, profession, User ID
+    if (search) {
+      const clauses = buildUserSearchClauses(search);
+      if (clauses.length) {
+        filter.$and = (filter.$and || []).concat([{ $or: clauses }]);
+      }
+    }
+    // Build sort object (whitelisted: never pass user input as a field name)
+    const SORT_FIELDS = {
+      fullName: 'fullName',
+      userCode: 'userCode',
+      email: 'email',
+      mobile: 'mobile',
+      professionCategory: 'professionCategory',
+      profession: 'profession',
+      createdAt: 'createdAt',
+      lastActive: 'lastActive',
+      wallet: 'wallet',
+      walletBalance: 'wallet',
+      earnings: 'earnings',
+      totalEarnings: 'earnings',
+      rating: 'rating.average',
+      fees: 'rates.perMinute.audioVideo',
+      status: 'status',
+      providerVerificationStatus: 'providerVerificationStatus',
+      kyc: 'providerVerificationStatus',
+      isRecommended: 'isRecommended',
+      isProfileHidden: 'isProfileHidden',
+      isServiceProvider: 'isServiceProvider',
+    };
+    const sortByConsultations = sortBy === 'consultationCount';
+    const sortField = Object.prototype.hasOwnProperty.call(SORT_FIELDS, sortBy) ? SORT_FIELDS[sortBy] : 'createdAt';
+    const sort = { [sortField]: String(sortOrder).toLowerCase() === 'asc' ? 1 : -1 };
+    if (sortField !== 'createdAt') sort.createdAt = -1; // stable tiebreaker
+    sort._id = -1;
     // Execute query with pagination
-    const skip = (page - 1) * limit;
-    const providers = await User.find(filter)
-      .select('-password -fcmTokens -socialLogins')
-      .sort(sort)
-      .skip(skip)
-      .limit(parseInt(limit))
-      .lean();
+    const pageLimit = Math.min(Math.max(parseInt(limit) || 20, 1), 200);
+    const skip = (Math.max(parseInt(page) || 1, 1) - 1) * pageLimit;
+    let providers;
+    if (sortByConsultations) {
+      // Consultation count is not stored on the user, so count via $lookup, then sort.
+      const dir = String(sortOrder).toLowerCase() === 'asc' ? 1 : -1;
+      providers = await User.aggregate([
+        { $match: filter },
+        { $lookup: { from: Consultation.collection.name, localField: '_id', foreignField: 'provider', pipeline: [{ $count: 'n' }], as: '_cc' } },
+        { $addFields: { _consultationSort: { $ifNull: [{ $arrayElemAt: ['$_cc.n', 0] }, 0] } } },
+        { $sort: { _consultationSort: dir, createdAt: -1, _id: -1 } },
+        { $skip: skip },
+        { $limit: pageLimit },
+        { $project: { password: 0, fcmTokens: 0, socialLogins: 0, _cc: 0, _consultationSort: 0 } },
+      ]);
+    } else {
+      providers = await User.find(filter)
+        .select('-password -fcmTokens -socialLogins')
+        .collation({ locale: 'en' })
+        .sort(sort)
+        .skip(skip)
+        .limit(pageLimit)
+        .lean();
+    }
 
     // Get total count for pagination
     const total = await User.countDocuments(filter);
@@ -80,9 +144,9 @@ const getAllProviders = async (req, res) => {
       data: enhancedProviders,
       pagination: {
         currentPage: parseInt(page),
-        totalPages: Math.ceil(total / limit),
+        totalPages: Math.ceil(total / pageLimit),
         totalItems: total,
-        itemsPerPage: parseInt(limit)
+        itemsPerPage: pageLimit
       }
     });
   } catch (error) {
@@ -329,6 +393,25 @@ const toggleProviderRecommended = async (req, res) => {
     provider.isRecommended = !provider.isRecommended;
     provider.recommendedAt = provider.isRecommended ? new Date() : null;
     await provider.save();
+    // Notify the user (in-app + push) when the badge is granted. Non-fatal, not awaited.
+    // No notification on removal.
+    if (provider.isRecommended) {
+      try {
+        const { createNotification } = require('../utils/notifications');
+        createNotification({
+          userId: provider._id,
+          userType: 'user',
+          title: "You're now Recommended ⭐",
+          message: 'Congratulations! QuickChat has given you the Recommended badge. It now shows on your profile and helps more people find you.',
+          type: 'admin',
+          data: { action: 'recommended', userId: String(provider._id) },
+          sendPush: true,
+          io: req.io,
+        }).catch(err => console.error('Recommended notification error:', err));
+      } catch (notifyErr) {
+        console.error('Recommended notification error:', notifyErr);
+      }
+    }
     res.status(200).json({
       success: true,
       message: `Provider ${provider.isRecommended ? 'marked as recommended' : 'removed from recommended'}`,
@@ -777,6 +860,7 @@ const getKycRequests = async (req, res) => {
         { fullName: { $regex: search, $options: 'i' } },
         { email: { $regex: search, $options: 'i' } },
         { mobile: { $regex: search, $options: 'i' } },
+        { userCode: { $regex: escapeRegex(String(search).trim()), $options: 'i' } },
         { aadharNumber: { $regex: search, $options: 'i' } }
       ];
 
@@ -1174,9 +1258,9 @@ const getReportsAndBlocks = async (req, res) => {
         { 'blockedUsers.0': { $exists: true } }
       ]
     })
-    .select('fullName email mobile reportedUsers blockedUsers')
-    .populate('reportedUsers.userId', 'fullName email mobile profilePhoto')
-    .populate('blockedUsers.userId', 'fullName email mobile profilePhoto')
+    .select('fullName email mobile userCode reportedUsers blockedUsers')
+    .populate('reportedUsers.userId', 'fullName email mobile profilePhoto userCode')
+    .populate('blockedUsers.userId', 'fullName email mobile profilePhoto userCode')
     .lean();
 
     // Flatten and format the data
@@ -1215,6 +1299,7 @@ const getReportsAndBlocks = async (req, res) => {
             id: block._id,
             blocker: {
               id: user._id,
+              userCode: user.userCode,
               name: user.fullName,
               email: user.email,
               mobile: user.mobile

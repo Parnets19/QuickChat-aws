@@ -12,10 +12,17 @@ const ReportSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
     },
+    // A report comes from either a call (consultation) or a chat conversation.
     consultation: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Consultation',
-      required: true,
+      required: function () {
+        return !this.chat;
+      },
+    },
+    chat: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Chat',
     },
     reason: {
       type: String,

@@ -133,6 +133,13 @@ const TransactionSchema = new mongoose.Schema(
       withdrawalDetails: mongoose.Schema.Types.Mixed,
       depositDetails: mongoose.Schema.Types.Mixed,
       consultationDetails: mongoose.Schema.Types.Mixed,
+      // Referral reward credits (written by utils/referralReward.js; were silently
+      // dropped by strict mode before these were declared)
+      referredUserId: mongoose.Schema.Types.ObjectId,
+      referredUserName: String,
+      referralCredit: Boolean,
+      withdrawable: Boolean,
+      trigger: String,
     },
   },
   {

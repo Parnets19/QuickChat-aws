@@ -1,4 +1,5 @@
 const { User, Consultation } = require('../models');
+const Chat = require('../models/Chat');
 const Report = require('../models/Report.model');
 const { AppError } = require('../middlewares/errorHandler');
 const { sendReportNotificationEmail, sendWarningEmail } = require('../utils/sendEmail');
@@ -9,7 +10,7 @@ const { createNotification } = require('../utils/notifications');
 // @access  Private
 const submitReport = async (req, res, next) => {
   try {
-    const { reportedUserId, consultationId, reason, description, shouldBlock } = req.body;
+    const { reportedUserId, consultationId, chatId, reason, description, shouldBlock } = req.body;
     const reporterId = req.user._id;
 
     console.log('📝 Report submission received:', {
@@ -21,7 +22,7 @@ const submitReport = async (req, res, next) => {
     });
 
     // Validation
-    if (!reportedUserId || !consultationId || !reason || !description) {
+    if (!reportedUserId || !reason || !description) {
       console.error('❌ Validation failed - missing fields:', {
         hasReportedUserId: !!reportedUserId,
         hasConsultationId: !!consultationId,
@@ -31,35 +32,54 @@ const submitReport = async (req, res, next) => {
       return next(new AppError('All fields are required', 400));
     }
 
-    // Check if consultation exists
-    const consultation = await Consultation.findById(consultationId);
+    // The report can come from a call (consultation) or from a chat. A chat id
+    // can arrive as `chatId` or, from older clients, inside `consultationId`.
+    const mongoose = require('mongoose');
+    const isValidId = (v) => mongoose.Types.ObjectId.isValid(v);
+    let consultation = null;
+    let chat = null;
+    if (consultationId && isValidId(consultationId)) {
+      consultation = await Consultation.findById(consultationId);
+    }
     if (!consultation) {
-      console.error('❌ Consultation not found:', consultationId);
+      const candidateChatId = chatId || consultationId;
+      if (candidateChatId && isValidId(candidateChatId)) {
+        chat = await Chat.findById(candidateChatId);
+      }
+    }
+    if (!consultation && !chat && reportedUserId && isValidId(reportedUserId)) {
+      // The client may not know the chat id: find the chat between these two people.
+      chat = await Chat.findOne({
+        $or: [
+          { user: reporterId, provider: reportedUserId },
+          { user: reportedUserId, provider: reporterId },
+        ],
+      });
+    }
+    if (!consultation && !chat) {
+      console.error('❌ Consultation/chat not found:', { consultationId, chatId });
       return next(new AppError('Consultation not found', 404));
     }
-
-    console.log('✅ Consultation found:', {
-      id: consultation._id,
-      user: consultation.user,
-      provider: consultation.provider,
-    });
-
-    // Verify reporter was part of the consultation
-    const isParticipant = 
-      consultation.user?.toString() === reporterId.toString() ||
-      consultation.provider?.toString() === reporterId.toString();
-
+    // Verify reporter was part of the consultation or chat
+    const context = consultation || chat;
+    const isParticipant =
+      context.user?.toString() === reporterId.toString() ||
+      context.provider?.toString() === reporterId.toString();
     if (!isParticipant) {
-      console.error('❌ User not participant in consultation:', {
+      console.error('❌ User not participant:', {
         reporterId,
-        consultationUser: consultation.user,
-        consultationProvider: consultation.provider,
+        contextUser: context.user,
+        contextProvider: context.provider,
       });
       return next(new AppError('You can only report users from your consultations', 403));
     }
-
-    console.log('✅ User is participant in consultation');
-
+    // The reported person must be the other participant
+    const otherId = [context.user, context.provider]
+      .map((x) => x && x.toString())
+      .find((x) => x && x !== reporterId.toString());
+    if (otherId && otherId !== String(reportedUserId)) {
+      return next(new AppError('Reported user is not part of this conversation', 400));
+    }
     // Check if user exists
     const reportedUser = await User.findById(reportedUserId);
     if (!reportedUser) {
@@ -70,7 +90,7 @@ const submitReport = async (req, res, next) => {
     const report = await Report.create({
       reporter: reporterId,
       reported: reportedUserId,
-      consultation: consultationId,
+      ...(consultation ? { consultation: consultation._id } : { chat: chat._id }),
       reason,
       description,
       isBlocked: shouldBlock || false,
@@ -191,16 +211,31 @@ const submitReport = async (req, res, next) => {
 // @access  Private/Admin
 const getAllReports = async (req, res, next) => {
   try {
-    const { page = 1, limit = 20, status, reportedUserId } = req.query;
+    const { page = 1, limit = 20, status, reportedUserId, search, blocked, source } = req.query;
 
     const query = {};
     if (status) query.status = status;
     if (reportedUserId) query.reported = reportedUserId;
+    if (blocked === 'true') query.isBlocked = true;
+    if (source === 'chat') query.chat = { $exists: true, $ne: null };
+    if (source === 'call') query.consultation = { $exists: true, $ne: null };
 
+    // Search by reporter / reported name, email, mobile or userCode
+    if (search && String(search).trim()) {
+      const rx = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const matched = await User.find({
+        $or: [{ fullName: rx }, { email: rx }, { mobile: rx }, { userCode: rx }],
+      }).select('_id').limit(500).lean();
+      const ids = matched.map((u) => u._id);
+      query.$or = [{ reporter: { $in: ids } }, { reported: { $in: ids } }, { description: rx }];
+    }
+
+    const userFields = 'fullName email mobile profilePhoto userCode';
     const reports = await Report.find(query)
-      .populate('reporter', 'fullName email mobile profilePhoto')
-      .populate('reported', 'fullName email mobile profilePhoto')
+      .populate('reporter', userFields)
+      .populate('reported', userFields)
       .populate('consultation', 'type duration startTime')
+      .populate('chat', 'createdAt')
       .populate('reviewedBy', 'fullName email')
       .sort({ createdAt: -1 })
       .skip((parseInt(page) - 1) * parseInt(limit))

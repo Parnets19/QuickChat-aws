@@ -11,6 +11,7 @@ const resolveGuestCommenters = async (ids) => {
 };
 const { AppError } = require('../middlewares/errorHandler');
 const { createNotification } = require('../utils/notifications');
+const { recordProfileEdit, reelSnapshot, reelLifecycleChanges } = require('../utils/profileEditLog');
 
 // Helper: get the provider (owner) ID for a reel
 const getReelOwnerId = async (reelId) => {
@@ -38,6 +39,14 @@ const createReel = async (req, res, next) => {
       reelCategory: reelCategory === 'entertainment' ? 'entertainment' : 'professional',
     });
 
+    recordProfileEdit({
+      req,
+      user: req.user,
+      entity: 'reel',
+      action: 'create',
+      reel: reelSnapshot(reel),
+      changes: reelLifecycleChanges(reel, 'create'),
+    });
     res.status(201).json({ success: true, data: reel });
   } catch (error) {
     next(error);
@@ -738,6 +747,14 @@ const deleteReel = async (req, res, next) => {
 
     await Reel.findByIdAndDelete(reelId);
     await ReelComment.deleteMany({ reel: reelId });
+    recordProfileEdit({
+      req,
+      user: req.user,
+      entity: 'reel',
+      action: 'delete',
+      reel: reelSnapshot(reel),
+      changes: reelLifecycleChanges(reel, 'delete'),
+    });
     res.status(200).json({ success: true, message: 'Reel deleted successfully' });
   } catch (error) {
     next(error);

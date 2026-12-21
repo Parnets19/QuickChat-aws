@@ -50,19 +50,19 @@ const exportProviders = async (req, res) => {
     else if (role === 'user') filter.isServiceProvider = false;
     if (status !== 'all') filter.status = status;
     if (search) {
-      filter.$or = [
-        { fullName: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-        { mobile: { $regex: search, $options: 'i' } },
-        { profession: { $regex: search, $options: 'i' } },
-      ];
+      const { buildUserSearchClauses } = require('../utils/userSearch');
+      const clauses = buildUserSearchClauses(search);
+      if (clauses.length) filter.$or = clauses;
+    }
+    if (req.query.professionCategory && req.query.professionCategory !== 'all') {
+      filter.professionCategory = String(req.query.professionCategory);
     }
     const createdAt = buildDateRange(startDate, endDate);
     if (createdAt) filter.createdAt = createdAt;
 
     const users = await User.find(filter)
-      .select('fullName email mobile profession place gender isServiceProvider status providerVerificationStatus wallet earnings totalSpent rating lastActive createdAt')
-      .sort({ [sortBy]: sortOrder === 'desc' ? -1 : 1 })
+      .select('userCode professionCategory fullName email mobile profession place gender isServiceProvider status providerVerificationStatus wallet earnings totalSpent rating lastActive createdAt')
+      .sort({ [['fullName','userCode','email','mobile','professionCategory','profession','createdAt','lastActive','wallet','earnings','status'].includes(sortBy) ? sortBy : 'createdAt']: sortOrder === 'asc' ? 1 : -1 })
       .limit(DEFAULT_EXPORT_LIMIT)
       .lean();
 
@@ -74,7 +74,7 @@ const exportProviders = async (req, res) => {
 
     const rows = users.map((u) => [
       csvCell(formatDateTime(u.createdAt)),
-      csvCell(String(u._id)),
+      csvCell(u.userCode || String(u._id)),
       csvCell(u.fullName),
       csvCell(u.mobile),
       csvCell(u.email),
@@ -459,29 +459,16 @@ const exportLiveStreams = async (req, res) => {
 // @route GET /api/admin/profile-edits/export
 const exportProfileEdits = async (req, res) => {
   try {
-    const { search = '', userId = null, startDate = null, endDate = null } = req.query;
-
-    const filter = {};
-    if (userId) filter.user = userId;
-    if (search) {
-      filter.$or = [
-        { userName: { $regex: search, $options: 'i' } },
-        { userMobile: { $regex: search, $options: 'i' } },
-        { 'changes.field': { $regex: search, $options: 'i' } },
-      ];
-    }
-    const createdAt = buildDateRange(startDate, endDate);
-    if (createdAt) filter.createdAt = createdAt;
-
+    const filter = await require('../utils/profileEditLog').buildProfileEditFilter(req.query);
     const logs = await ProfileEditLog.find(filter)
-      .populate('user', 'fullName mobile profession isServiceProvider')
+      .populate('user', 'fullName mobile userCode profession isServiceProvider')
       .sort({ createdAt: -1 })
       .limit(DEFAULT_EXPORT_LIMIT)
       .lean();
 
     const headers = [
-      'Edited At (UTC)', 'Log ID', 'User ID', 'Name', 'Mobile', 'Role',
-      'Field Changed', 'Old Value', 'New Value', 'IP',
+      'Edited At (UTC)', 'Log ID', 'User ID', 'User Code', 'Name', 'Mobile', 'Role',
+      'Type', 'Action', 'Source', 'Reel ID', 'Field Changed', 'Field', 'Old Value', 'New Value', 'IP',
     ];
 
     const rows = [];
@@ -490,9 +477,14 @@ const exportProfileEdits = async (req, res) => {
         csvCell(formatDateTime(log.createdAt)),
         csvCell(String(log._id)),
         csvCell(String(log.user?._id || log.user || '')),
+        csvCell(log.user?.userCode || log.userCode),
         csvCell(log.user?.fullName || log.userName),
         csvCell(log.user?.mobile || log.userMobile),
         csvCell(log.user?.isServiceProvider ? 'Provider' : 'User'),
+        csvCell(log.entity || 'profile'),
+        csvCell(log.action || 'update'),
+        csvCell(log.source || ''),
+        csvCell(log.reel?.id ? String(log.reel.id) : ''),
       ];
 
       const changes = Array.isArray(log.changes) && log.changes.length
@@ -509,6 +501,7 @@ const exportProfileEdits = async (req, res) => {
               : String(v);
         rows.push([
           ...base,
+          csvCell(c.label || c.field),
           csvCell(c.field),
           csvCell(asText(c.oldValue ?? c.old)),
           csvCell(asText(c.newValue ?? c.new)),

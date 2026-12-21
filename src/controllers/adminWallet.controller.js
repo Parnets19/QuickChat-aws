@@ -8,6 +8,7 @@ const payoutLabel = (withdrawal) => {
 };
 const { User, Guest, Transaction, Withdrawal, Consultation } = require('../models');
 const { createNotification } = require('../utils/notifications');
+const { escapeRegex, looksLikeUserCode, findUserIdsByCode } = require('../utils/userSearch');
 const {
   DEFAULT_EXPORT_LIMIT,
   csvCell,
@@ -146,10 +147,10 @@ const getProviderWallets = async (req, res) => {
       filter.$or = [
         { fullName: { $regex: search, $options: 'i' } },
         { email: { $regex: search, $options: 'i' } },
-        { mobile: { $regex: search, $options: 'i' } }
+        { mobile: { $regex: search, $options: 'i' } },
+        { userCode: { $regex: escapeRegex(String(search).trim()), $options: 'i' } }
       ];
     }
-
     if (minBalance > 0) {
       filter.wallet = { $gte: parseFloat(minBalance) };
     }
@@ -323,8 +324,9 @@ const buildWalletFilter = ({
       { email: { $regex: search, $options: 'i' } },
       { mobile: { $regex: search, $options: 'i' } },
     ];
+    // Providers (User collection) can also be found by User ID.
+    if (isProvider) filter.$or.push({ userCode: { $regex: escapeRegex(String(search).trim()), $options: 'i' } });
   }
-
   if (minBalance > 0) {
     filter.wallet = { $gte: parseFloat(minBalance) };
   }
@@ -486,10 +488,13 @@ const getAllTransactions = async (req, res) => {
       userType, type, category, status, startDate, endDate, minAmount, maxAmount,
     });
 
+    // A User ID search (QC100001) resolves to user _ids so it covers every page.
+    const searchIsUserCode = !!search && looksLikeUserCode(search);
+    if (searchIsUserCode) filter.user = { $in: await findUserIdsByCode(User, search) };
     // Execute query with pagination
     const skip = (page - 1) * limit;
     const transactions = await Transaction.find(filter)
-      .populate('user', 'fullName email mobile name') // Populate both User and Guest fields
+      .populate('user', 'fullName email mobile name userCode') // Populate both User and Guest fields
       .populate('consultationId', 'type status')
       .populate('withdrawalId', 'status bankDetails')
       .populate('processedBy', 'fullName email')
@@ -500,7 +505,7 @@ const getAllTransactions = async (req, res) => {
 
     // Search in populated data if search term provided
     let filteredTransactions = transactions;
-    if (search) {
+    if (search && !searchIsUserCode) {
       filteredTransactions = transactions.filter(transaction => {
         const user = transaction.user;
         const searchTerm = search.toLowerCase();
@@ -510,6 +515,7 @@ const getAllTransactions = async (req, res) => {
           (user?.name && user.name.toLowerCase().includes(searchTerm)) ||
           (user?.email && user.email.toLowerCase().includes(searchTerm)) ||
           (user?.mobile && user.mobile.includes(searchTerm)) ||
+          (user?.userCode && user.userCode.toLowerCase().includes(searchTerm)) ||
           transaction.description.toLowerCase().includes(searchTerm) ||
           transaction.transactionId?.toLowerCase().includes(searchTerm)
         );
@@ -734,14 +740,15 @@ const getAllWithdrawals = async (req, res) => {
     // Build filter query
     const filter = buildWithdrawalFilter({ status, userType, startDate, endDate });
 
+    const searchIsUserCode = !!search && looksLikeUserCode(search);
+    if (searchIsUserCode) filter.user = { $in: await findUserIdsByCode(User, search) };
     // Build sort object
     const sort = {};
     sort[sortBy] = sortOrder === 'desc' ? -1 : 1;
-
     // Execute query with pagination
     const skip = (page - 1) * limit;
     const withdrawals = await Withdrawal.find(filter)
-      .populate('user', 'fullName email mobile name wallet') // Populate both User and Guest fields
+      .populate('user', 'fullName email mobile name wallet userCode') // Populate both User and Guest fields
       .populate('reviewedBy', 'fullName email')
       .populate('processedBy', 'fullName email')
       .sort(sort)
@@ -751,7 +758,7 @@ const getAllWithdrawals = async (req, res) => {
 
     // Search in populated data if search term provided
     let filteredWithdrawals = withdrawals;
-    if (search) {
+    if (search && !searchIsUserCode) {
       filteredWithdrawals = withdrawals.filter(withdrawal => {
         const user = withdrawal.user;
         const searchTerm = search.toLowerCase();
@@ -761,6 +768,7 @@ const getAllWithdrawals = async (req, res) => {
           (user?.name && user.name.toLowerCase().includes(searchTerm)) ||
           (user?.email && user.email.toLowerCase().includes(searchTerm)) ||
           (user?.mobile && user.mobile.includes(searchTerm)) ||
+          (user?.userCode && user.userCode.toLowerCase().includes(searchTerm)) ||
           withdrawal.transactionId?.toLowerCase().includes(searchTerm) ||
           withdrawal.bankDetails?.accountNumber?.includes(searchTerm)
         );

@@ -144,11 +144,14 @@ router.put('/upi-details', async (req, res, next) => {
     const { cleanUpiDetails } = require('../utils/upi');
     const { value, error } = cleanUpiDetails(req.body);
     if (error) return res.status(400).json({ success: false, message: error });
-    const user = await require('../models/User.model').findByIdAndUpdate(
+    const UserModel = require('../models/User.model');
+    const upiBefore = await UserModel.findById(req.user?._id).select('upiDetails').lean().catch(() => null);
+    const user = await UserModel.findByIdAndUpdate(
       req.user?._id,
       { $set: { upiDetails: { ...value, updatedAt: new Date() } } },
       { new: true }
-    ).select('upiDetails');
+    ).select('fullName mobile userCode upiDetails');
+    if (user) require('../utils/profileEditLog').recordProfileEdit({ req, user, before: upiBefore || {}, after: user, fields: ['upiDetails'] });
     res.status(200).json({ success: true, message: 'UPI details saved', data: { upiDetails: user?.upiDetails } });
   } catch (error) {
     next(error);

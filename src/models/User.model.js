@@ -154,6 +154,14 @@ const UserSchema = new mongoose.Schema(
       trim: true,
       default: null,
     },
+    // Short human-readable ID used by admins (QC + sequential number, e.g. QC100001).
+    userCode: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      unique: true,
+      sparse: true,
+    },
     professionCategoryOther: {
       type: String,
       trim: true,
@@ -674,6 +682,16 @@ UserSchema.methods.generateRefreshToken = function () {
 // even when the user was loaded without the promoBalance field.
 UserSchema.post('init', function () {
   this.$locals.walletAtLoad = this.wallet;
+});
+UserSchema.pre('save', async function (next) {
+  if (this.isNew && !this.userCode) {
+    try {
+      this.userCode = await require('../utils/userCode').nextUserCode();
+    } catch (err) {
+      return next(err);
+    }
+  }
+  next();
 });
 UserSchema.pre('save', function (next) {
   this.$locals.walletSpent = 0;

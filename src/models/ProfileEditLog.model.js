@@ -12,10 +12,29 @@ const ProfileEditLogSchema = new mongoose.Schema(
     changes: [
       {
         field: { type: String, required: true },
+        label: String,
+        // text | image | video | list | media
+        kind: String,
         oldValue: mongoose.Schema.Types.Mixed,
         newValue: mongoose.Schema.Types.Mixed,
+        added: [String],
+        removed: [String],
+        _id: false,
       },
     ],
+    userCode: String,
+    // profile | reel (old logs have neither)
+    entity: { type: String, default: 'profile' },
+    // update | create | delete
+    action: { type: String, default: 'update' },
+    reel: {
+      id: mongoose.Schema.Types.ObjectId,
+      thumbnailUrl: String,
+      videoUrl: String,
+      caption: String,
+      _id: false,
+    },
+    source: String,
     ip: String,
     userAgent: String,
   },
