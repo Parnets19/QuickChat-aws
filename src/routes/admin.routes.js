@@ -783,7 +783,7 @@ router.get('/reviews', async (req, res, next) => {
     const query = {};
     if (status !== 'all') query.status = status;
     if (rating) query.rating = parseInt(rating);
-    // User ID search (QC100001): match reviewer or provider across all pages.
+    // User ID search (QC0001): match reviewer or provider across all pages.
     const { looksLikeUserCode, findUserIdsByCode } = require('../utils/userSearch');
     const searchIsUserCode = !!search && looksLikeUserCode(search);
     if (searchIsUserCode) {
@@ -1199,7 +1199,7 @@ router.get('/consultations', async (req, res, next) => {
     const query = {};
     if (status !== 'all') query.status = status;
     if (type !== 'all') query.type = type;
-    // User ID search (QC100001): match the user or provider across all pages.
+    // User ID search (QC0001): match the user or provider across all pages.
     const { looksLikeUserCode, findUserIdsByCode } = require('../utils/userSearch');
     const searchIsUserCode = !!search && looksLikeUserCode(search);
     if (searchIsUserCode) {

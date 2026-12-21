@@ -488,7 +488,7 @@ const getAllTransactions = async (req, res) => {
       userType, type, category, status, startDate, endDate, minAmount, maxAmount,
     });
 
-    // A User ID search (QC100001) resolves to user _ids so it covers every page.
+    // A User ID search (QC0001) resolves to user _ids so it covers every page.
     const searchIsUserCode = !!search && looksLikeUserCode(search);
     if (searchIsUserCode) filter.user = { $in: await findUserIdsByCode(User, search) };
     // Execute query with pagination

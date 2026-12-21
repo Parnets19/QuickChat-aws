@@ -1,5 +1,5 @@
 /**
- * Assigns a userCode (QC100001, QC100002, ...) to every user that lacks one,
+ * Assigns a userCode (QC0001, QC0002, ...) to every user that lacks one,
  * in createdAt order. Idempotent: users that already have a code are skipped,
  * and the counter is first raised to the highest existing numeric code.
  *
@@ -11,7 +11,7 @@ require('dotenv').config();
 const mongoose = require('mongoose');
 const User = require('../src/models/User.model');
 const Counter = require('../src/models/Counter.model');
-const { nextUserCode, USER_CODE_START } = require('../src/utils/userCode');
+const { nextUserCode, USER_CODE_START, USER_CODE_PREFIX } = require('../src/utils/userCode');
 
 const dryRun = process.argv.includes('--dry-run');
 
@@ -26,8 +26,8 @@ const dryRun = process.argv.includes('--dry-run');
 
     // Make sure the counter is not behind any code already issued.
     const [top] = await User.aggregate([
-      { $match: { userCode: /^QC\d+$/ } },
-      { $project: { n: { $toInt: { $substrCP: ['$userCode', 2, 20] } } } },
+      { $match: { userCode: new RegExp(`^${USER_CODE_PREFIX}\\d+$`) } },
+      { $project: { n: { $toInt: { $substrCP: ['$userCode', USER_CODE_PREFIX.length, 20] } } } },
       { $group: { _id: null, max: { $max: '$n' } } },
     ]);
     const floor = Math.max(top ? top.max : 0, USER_CODE_START - 1);

@@ -154,7 +154,7 @@ const UserSchema = new mongoose.Schema(
       trim: true,
       default: null,
     },
-    // Short human-readable ID used by admins (QC + sequential number, e.g. QC100001).
+    // Short human-readable ID used by admins (QC + sequential number, e.g. QC0001).
     userCode: {
       type: String,
       trim: true,
