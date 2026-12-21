@@ -69,6 +69,35 @@ router.delete('/users/:id/portfolio-links', async (req, res, next) => {
     res.json({ success: true, message: 'Portfolio link removed' });
   } catch (error) { next(error); }
 });
+// Remove one professional certificate (matched by its file URL, sent as ?url=).
+// Removes it from the list and from the old single-certificate field if it is the same file.
+router.delete('/users/:id/professional-certificates', async (req, res, next) => {
+  try {
+    const mongoose = require('mongoose');
+    const User = require('../models/User.model');
+    const url = typeof req.query.url === 'string' ? req.query.url : '';
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid id' });
+    if (!url) return res.status(400).json({ success: false, message: 'url is required' });
+    const user = await User.findById(req.params.id).select('professionalCertificate professionalCertificates').lean();
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    const inList = (user.professionalCertificates || []).some((c) => c && c.url === url);
+    const isLegacy = user.professionalCertificate?.url === url;
+    if (!inList && !isLegacy) return res.status(404).json({ success: false, message: 'Certificate not found' });
+    const update = {};
+    if (inList) update.$pull = { professionalCertificates: { url } };
+    if (isLegacy) update.$unset = { professionalCertificate: 1 };
+    await User.updateOne({ _id: req.params.id }, update);
+    const fresh = await User.findById(req.params.id).select('professionalCertificate professionalCertificates').lean();
+    res.json({
+      success: true,
+      message: 'Certificate removed',
+      data: {
+        professionalCertificate: fresh?.professionalCertificate || null,
+        professionalCertificates: fresh?.professionalCertificates || [],
+      },
+    });
+  } catch (error) { next(error); }
+});
 // Remove a user's profile photo
 router.delete('/users/:id/profile-photo', async (req, res, next) => {
   try {

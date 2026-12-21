@@ -8,6 +8,7 @@ const {
   getAllChats,
   adminReply,
   updateChatStatus,
+  markChatReadByAdmin,
 } = require('../controllers/support.controller');
 const { protect, adminOnly, optionalProtect } = require('../middlewares/auth');
 
@@ -21,5 +22,6 @@ router.get('/my-chat', protect, getMyChat);                               // Log
 router.get('/admin/chats', protect, adminOnly, getAllChats);
 router.post('/admin/chats/:chatId/reply', protect, adminOnly, adminReply);
 router.put('/admin/chats/:chatId/status', protect, adminOnly, updateChatStatus);
+router.put('/admin/chats/:chatId/read', protect, adminOnly, markChatReadByAdmin);
 
 module.exports = router;

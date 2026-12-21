@@ -604,6 +604,9 @@ const adminReply = async (req, res, next) => {
     chat.lastMessageAt = new Date();
     chat.status = 'in_progress';
 
+    // Replying means the admin has read the user's messages
+    chat.adminUnread = 0;
+    chat.messages.forEach(m => { if (m.sender === 'user') m.isRead = true; });
     // Mark admin messages as read for user
     chat.messages.forEach(m => { if (m.sender !== 'user') m.isRead = true; });
 
@@ -670,7 +673,30 @@ const updateChatStatus = async (req, res, next) => {
   }
 };
 
+// @desc  Admin opened a chat: clear its unread count
+// @route PUT /api/support/admin/chats/:chatId/read
+// @access Private/Admin
+const markChatReadByAdmin = async (req, res, next) => {
+  try {
+    const { chatId } = req.params;
+    if (!require('mongoose').Types.ObjectId.isValid(chatId)) {
+      return next(new AppError('Invalid chat id', 400));
+    }
+    const chat = await SupportChat.findByIdAndUpdate(
+      chatId,
+      { $set: { adminUnread: 0, 'messages.$[m].isRead': true } },
+      { new: true, arrayFilters: [{ 'm.sender': 'user' }] }
+    ).select('_id adminUnread');
+    if (!chat) return next(new AppError('Chat not found', 404));
+    const totals = await SupportChat.aggregate([{ $group: { _id: null, total: { $sum: '$adminUnread' } } }]);
+    res.status(200).json({ success: true, data: { chatId, unreadTotal: totals[0]?.total || 0 } });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
+  markChatReadByAdmin,
   startChat,
   sendMessage,
   getChatHistory,
