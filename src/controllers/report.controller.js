@@ -121,23 +121,28 @@ const submitReport = async (req, res, next) => {
       status: { $in: ['pending', 'reviewed'] },
     });
 
-    // Send notification to admin
-    await createNotification({
-      userId: 'admin', // Special admin notification
-      userType: 'admin',
+    // Notify admins in the admin panel bell (this used to be saved as a normal
+    // user notification for "admin", so it never showed in the admin panel).
+    const { createAdminNotification } = require('../utils/notifications');
+    const where = chat ? 'chat' : 'call';
+    await createAdminNotification({
       title: 'New User Report',
-      message: `User ${req.user.fullName} reported ${reportedUser.fullName}. Total reports: ${totalReports}`,
-      type: 'admin',
+      message: `${req.user.fullName || 'A user'} reported ${reportedUser.fullName || 'a user'} from a ${where} (${String(reason).replace(/_/g, ' ')}). Total reports: ${totalReports}`,
+      type: 'report',
       data: {
         reportId: report._id,
         reporterId,
         reportedUserId,
         reason,
+        source: where,
         totalReports,
         isBlocked: shouldBlock,
         action: 'new_report',
       },
-    });
+      triggeredBy: reporterId,
+      affectedUser: reportedUserId,
+      io: req.io,
+    }).catch((err) => console.error('Admin report notification failed:', err.message));
 
     // Send email notification to admin
     try {
