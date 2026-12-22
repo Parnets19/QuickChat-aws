@@ -120,8 +120,9 @@ const emitAutoTermination = (consultationId, data) => {
 };
 
 // Platform commission rate (10%)
-const PLATFORM_COMMISSION_RATE = 0.10;
-const PROVIDER_SHARE_RATE = 0.90;
+// Commission comes from admin Monetization Settings (was a fixed 10%)
+const { getPlatformCommissionRate } = require('../utils/platformCommission');
+// Provider share = 1 - admin commission (see utils/platformCommission)
 
 /**
  * Calculate proper per-minute billing (always round up)
@@ -1091,7 +1092,7 @@ const processRealTimeBilling = async (req, res) => {
       if (provider && additionalAmount > 0) {
         const platformCommission = preciseMoneyCalculation(
           additionalAmount,
-          PLATFORM_COMMISSION_RATE,
+          (await getPlatformCommissionRate()),
           "multiply"
         );
         const providerEarnings = preciseMoneyCalculation(
@@ -1293,7 +1294,7 @@ const processRealTimeBilling = async (req, res) => {
       if (provider) {
         const platformCommission = preciseMoneyCalculation(
           amountToBill,
-          PLATFORM_COMMISSION_RATE,
+          (await getPlatformCommissionRate()),
           "multiply"
         );
         const providerEarnings = preciseMoneyCalculation(
@@ -1780,7 +1781,7 @@ const endConsultation = async (req, res) => {
       // Calculate commission split with PRECISE decimal handling
       const platformCommission = preciseMoneyCalculation(
         finalAmount,
-        PLATFORM_COMMISSION_RATE,
+        (await getPlatformCommissionRate()),
         "multiply"
       );
       const providerEarnings = preciseMoneyCalculation(
@@ -1791,8 +1792,8 @@ const endConsultation = async (req, res) => {
 
       console.log("💰 FINAL COMMISSION CALCULATION:", {
         finalAmount,
-        platformCommissionRate: PLATFORM_COMMISSION_RATE,
-        providerShareRate: PROVIDER_SHARE_RATE,
+        platformCommissionRate: (await getPlatformCommissionRate()),
+        providerShareRate: 1 - (await getPlatformCommissionRate()),
         platformCommission,
         providerEarnings,
         total: platformCommission + providerEarnings,
@@ -1903,7 +1904,7 @@ const endConsultation = async (req, res) => {
           if (chargeAmount >= 0.01) {
             const platformCommission = preciseMoneyCalculation(
               chargeAmount,
-              PLATFORM_COMMISSION_RATE,
+              (await getPlatformCommissionRate()),
               "multiply"
             );
             const providerEarnings = preciseMoneyCalculation(
@@ -1981,9 +1982,9 @@ const endConsultation = async (req, res) => {
     // Re-fetch provider to get final hasFirstEarning value (may have been set above)
     const finalProvider = await User.findById(consultation.provider).select("hasFirstEarning earnings wallet").lean();
     const isFirstEarning = finalProvider?.hasFirstEarning === true && consultation.totalAmount > 0;
-    // providerEarnings for this consultation = totalAmount * PROVIDER_SHARE_RATE
+    // providerEarnings for this consultation = totalAmount * provider share (1 - admin commission)
     const finalProviderEarnings = consultation.totalAmount > 0
-      ? Math.round(consultation.totalAmount * PROVIDER_SHARE_RATE * 100) / 100
+      ? Math.round(consultation.totalAmount * (1 - (await getPlatformCommissionRate())) * 100) / 100
       : 0;
 
     console.log("✅ CONSULTATION ENDED:", {
@@ -2199,7 +2200,7 @@ const endConsultationDueToInsufficientFunds = async (consultationId) => {
 
         if (chargeAmount >= 0.01) {
           // Calculate commission
-          const platformCommission = Math.round(chargeAmount * 0.10 * 100) / 100; // 10%
+          const platformCommission = Math.round(chargeAmount * (await getPlatformCommissionRate()) * 100) / 100; // admin-set %
           const providerEarnings = Math.round((chargeAmount - platformCommission) * 100) / 100;
 
           // Deduct from client
@@ -2265,7 +2266,7 @@ const endConsultationDueToInsufficientFunds = async (consultationId) => {
       .lean();
     const settledProviderEarnings =
       consultation.totalAmount > 0
-        ? Math.round(consultation.totalAmount * PROVIDER_SHARE_RATE * 100) / 100
+        ? Math.round(consultation.totalAmount * (1 - (await getPlatformCommissionRate())) * 100) / 100
         : 0;
 
     // 🔔 EMIT SOCKET EVENTS FOR FRONTEND SYNC
@@ -2446,9 +2447,9 @@ const getConsultationStatus = async (req, res) => {
       return res.status(403).json({ message: "Unauthorized" });
     }
 
-    // Compute provider earnings for this consultation (90% of totalAmount)
+    // Compute provider earnings for this consultation (provider share of totalAmount)
     const providerEarnings = consultation.totalAmount > 0
-      ? Math.round(consultation.totalAmount * PROVIDER_SHARE_RATE * 100) / 100
+      ? Math.round(consultation.totalAmount * (1 - (await getPlatformCommissionRate())) * 100) / 100
       : 0;
 
     // isFirstEarning is true if the provider's hasFirstEarning flag is now set
@@ -2724,7 +2725,7 @@ const chargeElapsedMinutes = async (consultation, now) => {
     // ── Credit provider + write ledger ────────────────────────────────────
     const provider = await User.findById(consultation.provider);
     if (provider && amountToBill > 0) {
-      const platformCommission = preciseMoneyCalculation(amountToBill, PLATFORM_COMMISSION_RATE, "multiply");
+      const platformCommission = preciseMoneyCalculation(amountToBill, (await getPlatformCommissionRate()), "multiply");
       const providerEarnings = preciseMoneyCalculation(amountToBill, platformCommission, "subtract");
       const previousProviderWallet = provider.wallet || 0;
 

@@ -11,7 +11,8 @@
 const mongoose = require('mongoose');
 const { User, Guest, Consultation, Transaction } = require('../models');
 
-const PLATFORM_COMMISSION_RATE = 0.10;
+// Commission comes from admin Monetization Settings (was a fixed 10%)
+const { getPlatformCommissionRate } = require('./platformCommission');
 const ABSENT_GRACE_MS = 90 * 1000; // left without telling us (app closed / crashed)
 
 const money = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -80,7 +81,7 @@ const billParticipant = async (consultation, participant, minutesTarget, source)
   await payer.save();
 
   const earner = await User.findById(participant.userId);
-  const commission = money(amount * PLATFORM_COMMISSION_RATE);
+  const commission = money(amount * (await getPlatformCommissionRate()));
   const net = money(amount - commission);
   if (earner) {
     earner.earnings = money((earner.earnings || 0) + net);
@@ -229,6 +230,6 @@ module.exports = {
   endParticipantLeg,
   settleAllParticipants,
   chargeParticipantsTick,
-  PLATFORM_COMMISSION_RATE,
+  getPlatformCommissionRate,
   money,
 };

@@ -27,6 +27,9 @@ const getAllGuests = async (req, res) => {
 
     if (status !== 'all') {
       filter.status = status;
+    } else {
+      // Deleted guests live on the Deleted Users page, not here
+      filter.status = { $ne: 'deleted' };
     }
 
     if (minWallet !== null) {
@@ -397,6 +400,7 @@ const addMoneyToGuestWallet = async (req, res) => {
 const getGuestStatistics = async (req, res) => {
   try {
     const stats = await Guest.aggregate([
+      { $match: { status: { $ne: 'deleted' } } },
       {
         $group: {
           _id: null,
@@ -426,6 +430,7 @@ const getGuestStatistics = async (req, res) => {
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
     const recentRegistrations = await Guest.countDocuments({
+      status: { $ne: 'deleted' },
       createdAt: { $gte: thirtyDaysAgo }
     });
 
@@ -467,7 +472,60 @@ const getGuestStatistics = async (req, res) => {
   }
 };
 
+// @desc   Delete a guest (admin). A full copy goes to the Deleted Users page
+//         first; the record itself is anonymised (not removed) so wallet and
+//         call history stay intact for accounting, and the mobile number is
+//         freed so the person can sign up again later.
+// @route  DELETE /api/admin/guests/:id
+const deleteGuest = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!require('mongoose').Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid guest id' });
+    }
+    const guest = await Guest.findById(id).lean();
+    if (!guest || guest.status === 'deleted') {
+      return res.status(404).json({ success: false, message: 'Guest not found' });
+    }
+    // Save the copy BEFORE wiping anything; stop if that fails
+    await require('../utils/archiveDeletedUser').archiveGuestBeforeDelete(id, {
+      deletedBy: req.user?._id,
+      deletedByType: 'admin',
+      reason: req.body?.reason || '',
+    });
+    // Tell them (push + live sign-out) while we still have their push tokens
+    await require('../utils/notifyAccountDeleted').notifyAccountDeleted({
+      id, fcmTokens: guest.fcmTokens, io: req.io,
+      message: 'Your QuickChat guest account has been removed by admin. Contact support if you think this is a mistake.',
+    });
+    // Validators off: the anonymised mobile isn't a 10-digit number on purpose
+    await Guest.updateOne(
+      { _id: id },
+      {
+        $set: {
+          name: 'Deleted Guest',
+          mobile: `deleted_${id}`,
+          description: '',
+          status: 'deleted',
+          isDeleted: true,
+          deletedAt: new Date(),
+          isOnline: false,
+          fcmTokens: [],
+        },
+      },
+      { runValidators: false }
+    );
+
+    logger?.info?.(`Admin ${req.user?._id} deleted guest ${id}`);
+    res.json({ success: true, message: 'Guest deleted', data: { id, walletBalance: guest.wallet || 0 } });
+  } catch (error) {
+    console.error('Error deleting guest:', error);
+    res.status(500).json({ success: false, message: 'Failed to delete guest', error: error.message });
+  }
+};
+
 module.exports = {
+  deleteGuest,
   getAllGuests,
   getGuestById,
   updateGuest,

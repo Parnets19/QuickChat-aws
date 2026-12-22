@@ -76,7 +76,8 @@ async function autoProcessCompletedConsultations() {
         console.log(`   👤 Provider: ${provider.fullName}`);
 
         const totalAmount = consultation.totalAmount;
-        const PLATFORM_COMMISSION_RATE = 0.10;
+        // Commission comes from admin Monetization Settings (was a fixed 10%)
+        const PLATFORM_COMMISSION_RATE = await require('./utils/platformCommission').getPlatformCommissionRate();
         const platformCommission =
           Math.round(totalAmount * PLATFORM_COMMISSION_RATE * 100) / 100;
         const providerEarnings =

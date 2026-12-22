@@ -60,6 +60,9 @@ const getAllProviders = async (req, res) => {
     // Search filter: name, email, mobile, profession, User ID
     if (search) {
       const clauses = buildUserSearchClauses(search);
+      // Deleted accounts: also match their original name / email / mobile
+      const deletedIds = await require('../utils/archiveDeletedUser').findDeletedUserIdsBySearch(search).catch(() => []);
+      if (deletedIds.length) clauses.push({ _id: { $in: deletedIds } });
       if (clauses.length) {
         filter.$and = (filter.$and || []).concat([{ $or: clauses }]);
       }
@@ -139,6 +142,7 @@ const getAllProviders = async (req, res) => {
       })
     );
 
+    await require('../utils/archiveDeletedUser').attachDeletedOriginals(enhancedProviders).catch(() => {});
     res.status(200).json({
       success: true,
       data: enhancedProviders,
@@ -175,6 +179,7 @@ const getProviderById = async (req, res) => {
       });
     }
 
+    await require('../utils/archiveDeletedUser').attachDeletedOriginals(provider).catch(() => {});
     // Get consultation statistics
     const consultationStats = await Consultation.aggregate([
       { $match: { provider: provider._id } },
@@ -1469,6 +1474,91 @@ const buildDateFilter = (startDate, endDate) => {
   return Object.keys(filter).length > 0 ? filter : undefined;
 };
 
+// Money in / money out for the admin Monetization page, from the actual
+// transaction records (and withdrawal requests) in the chosen date range.
+const buildPaymentSummary = async (dateFilter) => {
+  const Withdrawal = require('../models/Withdrawal.model');
+  const match = { status: { $nin: ['pending', 'failed', 'cancelled'] } };
+  if (dateFilter) match.createdAt = dateFilter;
+  const rows = await Transaction.aggregate([
+    { $match: match },
+    {
+      $group: {
+        _id: { type: '$type', category: '$category', userType: '$userType' },
+        amount: { $sum: '$amount' },
+        count: { $sum: 1 },
+      },
+    },
+  ]);
+  const round = (n) => Math.round((n || 0) * 100) / 100;
+  const bucket = () => ({ amount: 0, count: 0 });
+  const add = (b, r) => { b.amount += r.amount || 0; b.count += r.count || 0; };
+  const out = {
+    recharges: { ...bucket(), users: bucket(), guests: bucket() },
+    bonuses: bucket(),
+    adminCredits: bucket(),
+    calls: { clientSpend: bucket(), providerCredits: bucket() },
+    live: { viewerSpend: bucket(), streamerCredits: bucket() },
+    refunds: bucket(),
+    penalties: bucket(),
+  };
+  rows.forEach((r) => {
+    const { type, category, userType } = r._id || {};
+    if (category === 'deposit' && ['deposit', 'credit', 'wallet_credit'].includes(type)) {
+      add(out.recharges, r);
+      add(userType === 'Guest' ? out.recharges.guests : out.recharges.users, r);
+    } else if (type === 'bonus' || category === 'bonus') {
+      add(out.bonuses, r);
+    } else if (category === 'adjustment' && type === 'credit') {
+      add(out.adminCredits, r);
+    } else if (category === 'consultation' && ['debit', 'consultation_payment', 'consultation'].includes(type)) {
+      add(out.calls.clientSpend, r);
+    } else if (category === 'consultation' && ['credit', 'earning'].includes(type)) {
+      add(out.calls.providerCredits, r);
+    } else if (category === 'live-stream' && type === 'debit') {
+      add(out.live.viewerSpend, r);
+    } else if (category === 'live-stream' && type === 'credit') {
+      add(out.live.streamerCredits, r);
+    } else if (category === 'refund' || type === 'refund') {
+      add(out.refunds, r);
+    } else if (type === 'penalty' || category === 'penalty') {
+      add(out.penalties, r);
+    }
+  });
+
+  // Withdrawals come from the requests themselves (status shows if they were paid)
+  const wMatch = {};
+  if (dateFilter) wMatch.createdAt = dateFilter;
+  const wRows = await Withdrawal.aggregate([
+    { $match: wMatch },
+    { $group: { _id: '$status', amount: { $sum: '$amount' }, net: { $sum: { $ifNull: ['$netAmount', '$amount'] } }, count: { $sum: 1 } } },
+  ]);
+  const withdrawals = { requested: bucket(), paid: bucket(), inProgress: bucket(), rejected: bucket() };
+  wRows.forEach((w) => {
+    const r = { amount: w.amount, count: w.count };
+    add(withdrawals.requested, r);
+    if (w._id === 'processed' || w._id === 'approved') add(withdrawals.paid, { amount: w.net, count: w.count });
+    else if (w._id === 'pending' || w._id === 'processing') add(withdrawals.inProgress, r);
+    else add(withdrawals.rejected, r); // rejected, failed, cancelled
+  });
+
+  const fix = (o) => {
+    if (o && typeof o === 'object') Object.keys(o).forEach((k) => {
+      if (k === 'amount') o[k] = round(o[k]);
+      else fix(o[k]);
+    });
+    return o;
+  };
+  fix(out);
+  fix(withdrawals);
+  out.calls.platformCommission = round(out.calls.clientSpend.amount - out.calls.providerCredits.amount);
+  out.live.platformCommission = round(out.live.viewerSpend.amount - out.live.streamerCredits.amount);
+  out.withdrawals = withdrawals;
+  out.moneyIn = round(out.recharges.amount + out.bonuses.amount + out.adminCredits.amount + out.refunds.amount);
+  out.moneyOut = round(withdrawals.paid.amount);
+  return out;
+};
+
 const getMonetizationOverview = async (req, res, next) => {
   try {
     const { startDate, endDate } = req.query;
@@ -1634,6 +1724,11 @@ const getMonetizationOverview = async (req, res, next) => {
         monthlyData,
         growthOverall: growth,
         settings,
+        // Never let the summary break the rest of the page
+        paymentSummary: await buildPaymentSummary(dateFilter).catch((e) => {
+          console.error('Payment summary failed:', e.message);
+          return null;
+        }),
       },
     });
   } catch (error) {
@@ -1653,6 +1748,12 @@ const getMonetizationSettings = async (req, res, next) => {
 const updateMonetizationSettings = async (req, res, next) => {
   try {
     const { platformCommission, walletRechargeFee, minWithdrawal, maxWithdrawal } = req.body;
+    if (platformCommission !== undefined) {
+      const pc = Number(platformCommission);
+      if (!Number.isFinite(pc) || pc < 0 || pc > 100) {
+        return res.status(400).json({ success: false, message: 'Platform commission must be between 0 and 100' });
+      }
+    }
     const current = await getOrCreateSettings('monetization', DEFAULT_MONETIZATION_SETTINGS);
     const updated = {
       ...current,
@@ -1662,6 +1763,8 @@ const updateMonetizationSettings = async (req, res, next) => {
       ...(maxWithdrawal !== undefined && { maxWithdrawal: Number(maxWithdrawal) }),
     };
     const result = await updateSettings('monetization', updated);
+    // Billing caches the commission for 30s; drop it so the new % applies to the next charge
+    require('../utils/platformCommission').clearPlatformCommissionCache();
     res.json({ success: true, data: result, message: 'Monetization settings updated' });
   } catch (error) {
     next(error);

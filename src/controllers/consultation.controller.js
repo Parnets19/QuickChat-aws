@@ -44,7 +44,8 @@ const preciseMoneyCalculation = (amount1, amount2, operation) => {
 };
 
 // Platform commission rate (10%)
-const PLATFORM_COMMISSION_RATE = 0.10;
+// Commission comes from admin Monetization Settings (was a fixed 10%)
+const { getPlatformCommissionRate } = require('../utils/platformCommission');
 
 // Helper function to update provider consultation status
 const updateProviderStatus = async (providerId, status) => {
@@ -989,7 +990,7 @@ const endConsultation = async (req, res, next) => {
         // Calculate platform commission and provider earnings with PRECISE calculations
         const platformCommission = preciseMoneyCalculation(
           consultation.totalAmount,
-          PLATFORM_COMMISSION_RATE,
+          (await getPlatformCommissionRate()),
           "multiply"
         );
         const providerEarnings = preciseMoneyCalculation(
@@ -1002,7 +1003,7 @@ const endConsultation = async (req, res, next) => {
           totalAmount: consultation.totalAmount,
           platformCommission,
           providerEarnings,
-          commissionRate: PLATFORM_COMMISSION_RATE,
+          commissionRate: (await getPlatformCommissionRate()),
         });
 
         // Add earnings to provider (only the provider's share, not full amount)

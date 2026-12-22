@@ -12,7 +12,8 @@
 const { User, Guest, Consultation, Transaction } = require('../models');
 const conferenceBilling = require('./conferenceBilling');
 
-const { PLATFORM_COMMISSION_RATE, money } = conferenceBilling;
+const { money } = conferenceBilling;
+const { getPlatformCommissionRate } = require('./platformCommission');
 const same = (a, b) => a != null && b != null && String(a) === String(b);
 
 // ── Main leg (caller → provider) ────────────────────────────────────────────
@@ -50,7 +51,7 @@ const settleMainLeg = async (consultationId, endAt = new Date()) => {
   await Consultation.updateOne({ _id: c._id }, { $inc: { totalAmount: amount } });
 
   const provider = await User.findById(c.provider);
-  const commission = money(amount * PLATFORM_COMMISSION_RATE);
+  const commission = money(amount * (await getPlatformCommissionRate()));
   const net = money(amount - commission);
   if (provider) {
     provider.earnings = money((provider.earnings || 0) + net);

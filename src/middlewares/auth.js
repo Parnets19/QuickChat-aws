@@ -92,6 +92,9 @@ const protect = async (req, res, next) => {
         return next();
       }
 
+      if (user.isDeleted || user.status === "deleted") {
+        return next(new AppError("This account has been deleted", 403));
+      }
       if (user.status !== "active") {
         return next(new AppError("Your account has been suspended", 403));
       }
@@ -192,6 +195,9 @@ const guestAuth = async (req, res, next) => {
         return next(new AppError("Guest not found", 404));
       }
 
+      if (guest.status === "deleted") {
+        return next(new AppError("This account has been deleted", 403));
+      }
       if (guest.status !== "active") {
         return next(new AppError("Your account has been suspended", 403));
       }

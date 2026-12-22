@@ -7,7 +7,7 @@ const { escapeRegex } = require('../utils/userSearch');
 const { buildDateRange } = require('../utils/csvExport');
 
 const LIST_FIELDS =
-  'originalUserId userCode fullName email mobile profilePhoto isServiceProvider deletedAt deletedBy deletedByType reason counts snapshotWasAnonymised';
+  'originalUserId userCode fullName email mobile profilePhoto isServiceProvider deletedAt deletedBy deletedByType reason counts snapshotWasAnonymised accountType';
 
 // @route GET /api/admin/deleted-users?search=&page=&limit=&deletedBy=self|admin&startDate=&endDate=
 const getDeletedUsers = async (req, res) => {

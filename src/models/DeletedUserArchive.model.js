@@ -12,6 +12,8 @@ const DeletedUserArchiveSchema = new mongoose.Schema(
     mobile: { type: String, default: '' },
     profilePhoto: { type: String, default: null },
     isServiceProvider: { type: Boolean, default: false },
+    // 'guest' for Guest accounts (originalUserId is then the Guest _id)
+    accountType: { type: String, enum: ['user', 'guest'], default: 'user', index: true },
     // Full user document minus password / security answer / push tokens
     snapshot: { type: mongoose.Schema.Types.Mixed, default: {} },
     deletedAt: { type: Date, default: Date.now, index: true },

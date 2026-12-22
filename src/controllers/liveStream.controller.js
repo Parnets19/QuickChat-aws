@@ -2,7 +2,8 @@ const mongoose = require('mongoose');
 const { LiveStream, User, Guest, Transaction } = require('../models');
 const { createNotification } = require('../utils/notifications');
 
-const PLATFORM_COMMISSION_RATE = 0.10;
+// Commission comes from admin Monetization Settings (was a fixed 10%)
+const { getPlatformCommissionRate } = require('../utils/platformCommission');
 
 // How often the server independently settles live-stream billing.
 const BILLING_MONITOR_INTERVAL_MS = 30 * 1000;
@@ -270,7 +271,7 @@ const settleViewerBilling = async (liveStream, viewer, options = {}) => {
       await viewerAccount.save();
 
       // --- Credit the streamer, net of platform commission ---
-      const platformCommission = preciseMoneyCalculation(amountToBill, PLATFORM_COMMISSION_RATE, 'multiply');
+      const platformCommission = preciseMoneyCalculation(amountToBill, (await getPlatformCommissionRate()), 'multiply');
       streamerEarnings = preciseMoneyCalculation(amountToBill, platformCommission, 'subtract');
       streamerAccount.earnings = preciseMoneyCalculation(streamerAccount.earnings || 0, streamerEarnings, 'add');
       streamerAccount.wallet = preciseMoneyCalculation(streamerAccount.wallet || 0, streamerEarnings, 'add');

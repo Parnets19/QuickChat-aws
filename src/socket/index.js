@@ -46,6 +46,9 @@ const initializeSocket = (io) => {
           );
           return next(new Error("Guest not found"));
         }
+        if (guest.status === "deleted") {
+          return next(new Error("Account deleted"));
+        }
 
         console.log(
           "Socket authentication successful for guest user:",
@@ -71,6 +74,9 @@ const initializeSocket = (io) => {
           decoded.id
         );
         return next(new Error("User not found"));
+      }
+      if (user.isDeleted || user.status === "deleted") {
+        return next(new Error("Account deleted"));
       }
 
       console.log("Socket authentication successful for user:", user.fullName);

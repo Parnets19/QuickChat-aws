@@ -46,9 +46,12 @@ const GuestSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["active", "inactive", "suspended"],
+      enum: ["active", "inactive", "suspended", "deleted"],
       default: "active",
     },
+    // Set when an admin deletes the guest (record kept, details anonymised)
+    isDeleted: { type: Boolean, default: false },
+    deletedAt: { type: Date, default: null },
     // Last activity tracking
     lastActive: {
       type: Date,

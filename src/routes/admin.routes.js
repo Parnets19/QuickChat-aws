@@ -122,6 +122,11 @@ router.delete('/users/:id', async (req, res, next) => {
     await require('../utils/archiveDeletedUser').archiveUserBeforeDelete(id, {
       deletedBy: req.user._id, deletedByType: 'admin', reason: req.body?.reason || '',
     });
+    // Tell them (push + live sign-out) while we still have their push tokens
+    await require('../utils/notifyAccountDeleted').notifyAccountDeleted({
+      id, fcmTokens: user.fcmTokens, io: req.io,
+      message: 'Your QuickChat account has been removed by admin. Contact support if you think this is a mistake.',
+    });
     // Anonymize instead of hard delete (preserve financial audit trail)
     await User.findByIdAndUpdate(id, {
       $set: {
@@ -140,12 +145,6 @@ router.delete('/users/:id', async (req, res, next) => {
       }
     });
 
-    // Notify user if they have FCM tokens (before clearing)
-    if (user.fcmTokens && user.fcmTokens.length > 0 && req.io) {
-      req.io.to(`user:${id}`).emit('account:deleted', {
-        message: 'Your account has been removed by admin.'
-      });
-    }
 
     // Create admin notification
     const { createAdminNotification } = require('../utils/notifications');
@@ -174,6 +173,7 @@ router.get('/guests/statistics', adminGuestController.getGuestStatistics);
 router.get('/guests/:id', adminGuestController.getGuestById);
 router.put('/guests/:id', adminGuestController.updateGuest);
 router.put('/guests/:id/status', adminGuestController.updateGuestStatus);
+router.delete('/guests/:id', adminGuestController.deleteGuest);
 router.post('/guests/:id/add-money', adminGuestController.addMoneyToGuestWallet);
 
 // Analytics routes
@@ -355,6 +355,7 @@ router.get('/users/:id/details', async (req, res, next) => {
       .lean();
 
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    await require('../utils/archiveDeletedUser').attachDeletedOriginals(user).catch(() => {});
 
     // Build date filter
     const dateFilter = {};
@@ -482,7 +483,9 @@ router.get('/users/:id/details', async (req, res, next) => {
     const completedAsProvider = normalizedProviderConsultations.filter(c => c.status === 'completed');
 
     const totalSpentOnCalls = completedAsClient.reduce((s, c) => s + (c.totalAmount || 0), 0);
-    const totalEarnedFromCalls = completedAsProvider.reduce((s, c) => s + (c.totalAmount || 0) * 0.9, 0);
+    // Estimate shown in admin user details: provider's share at the current admin commission
+    const providerShareNow = 1 - (await require('../utils/platformCommission').getPlatformCommissionRate());
+    const totalEarnedFromCalls = completedAsProvider.reduce((s, c) => s + (c.totalAmount || 0) * providerShareNow, 0);
     const totalCallDurationAsClient = completedAsClient.reduce((s, c) => s + (c.duration || 0), 0);
     const totalCallDurationAsProvider = completedAsProvider.reduce((s, c) => s + (c.duration || 0), 0);
 
@@ -706,6 +709,10 @@ router.post('/deletion-requests/:id/approve', async (req, res, next) => {
     await require('../utils/archiveDeletedUser').archiveUserBeforeDelete(id, {
       deletedBy: req.user._id, deletedByType: 'self', reason: user.deletionReason || '',
     });
+    await require('../utils/notifyAccountDeleted').notifyAccountDeleted({
+      id, fcmTokens: user.fcmTokens, io: req.io,
+      message: 'Your request to delete your QuickChat account has been approved. Your account is now deleted.',
+    });
     await User.findByIdAndUpdate(id, {
       $set: {
         status: 'deleted', isDeleted: true, deletedAt: new Date(), deletedBy: req.user._id,
@@ -715,7 +722,6 @@ router.post('/deletion-requests/:id/approve', async (req, res, next) => {
       }
     });
 
-    if (req.io) req.io.to(`user:${id}`).emit('account:deleted', { message: 'Your account deletion has been approved.' });
 
     res.status(200).json({ success: true, message: 'Account deleted and anonymized.' });
   } catch (error) { next(error); }
@@ -1399,7 +1405,27 @@ router.post('/consultations/:id/refund', async (req, res, next) => {
     // Deduct from provider earnings (optional, depends on policy)
     const provider = await User.findById(consultation.provider);
     if (provider) {
-      const providerDeduction = Math.round(refundAmount * 0.9 * 100) / 100; // 90% was credited to provider
+      // Take back the provider's real share of this call. The commission can
+      // change over time, so use what was actually credited (gross vs net on the
+      // provider's earning transactions); fall back to the current admin rate.
+      let providerShare = null;
+      try {
+        const TransactionModel = require('../models/Transaction.model');
+        const credits = await TransactionModel.find({
+          user: consultation.provider,
+          consultationId: consultation._id,
+          type: 'credit',
+          category: 'consultation',
+        }).select('amount metadata.grossAmount').lean();
+        const net = credits.reduce((t, c) => t + (Number(c.amount) || 0), 0);
+        const gross = credits.reduce((t, c) => t + (Number(c.metadata?.grossAmount) || 0), 0);
+        if (gross > 0 && net >= 0 && net <= gross) providerShare = net / gross;
+      } catch (_) { /* fall back below */ }
+      if (providerShare === null) {
+        const rate = await require('../utils/platformCommission').getPlatformCommissionRate();
+        providerShare = 1 - rate;
+      }
+      const providerDeduction = Math.round(refundAmount * providerShare * 100) / 100;
       if (provider.earnings >= providerDeduction) {
         provider.earnings = Math.round((provider.earnings - providerDeduction) * 100) / 100;
         await provider.save();
