@@ -485,6 +485,8 @@ const register = async (req, res, next) => {
     if (email) {
        sendWelcomeEmail(email, fullName);
     }
+    // Do's and Don'ts in the new user's notification list (web + app). Not awaited.
+    require('../utils/dosAndDonts').sendDosAndDontsNotification(user._id, req.io);
 
     // ── Generate a unique referral code for the new user ──────────────────
     try {
