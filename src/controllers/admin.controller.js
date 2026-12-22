@@ -513,6 +513,13 @@ const getAdminStats = async (req, res) => {
       require('../models/LiveStream.model').countDocuments({ isActive: true })
     ]);
 
+    // Blocks users have made (same list as the admin "User Blocks" tab) — sidebar badge
+    const blocksAgg = await User.aggregate([
+      { $match: { 'blockedUsers.0': { $exists: true } } },
+      { $project: { n: { $size: '$blockedUsers' } } },
+      { $group: { _id: null, total: { $sum: '$n' } } },
+    ]).catch(() => []);
+    const totalBlocks = blocksAgg[0]?.total || 0;
     // Get recent activity (last 7 days)
     const sevenDaysAgo = new Date();
     sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
@@ -708,7 +715,8 @@ const getAdminStats = async (req, res) => {
         reports: {
           total: totalReports,
           pending: pendingReports,
-          today: todayReports
+          today: todayReports,
+          blocks: totalBlocks
         },
         charts: {
           dailyActivity: chartData,
