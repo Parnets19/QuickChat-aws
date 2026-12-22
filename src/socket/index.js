@@ -35,6 +35,26 @@ const initializeSocket = (io) => {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
       console.log("Socket token decoded successfully for user:", decoded.id);
 
+      // Admin accounts (Admin model): watch lives, support room, admin badges.
+      // Same rule as the REST login check (middlewares/auth.js).
+      if (decoded.isAdmin && !decoded.mobile) {
+        const Admin = require('../models/Admin.model');
+        const admin = await Admin.findById(decoded.id).lean();
+        if (!admin || admin.isActive === false) {
+          return next(new Error("Admin not found"));
+        }
+        socket.data.userId = String(admin._id);
+        socket.data.user = {
+          _id: admin._id,
+          fullName: admin.name || admin.fullName || 'Admin',
+          email: admin.email,
+          role: 'admin',
+          isAdmin: true,
+          isAdminAccount: true,
+          isServiceProvider: false,
+        };
+        return next();
+      }
       // Handle guest users
       if (decoded.isGuest) {
         // Fetch guest details from database
