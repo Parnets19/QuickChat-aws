@@ -218,6 +218,53 @@ router.post('/fix-user-roles', adminController.fixUserRoles);
 
 // Reports and Blocks management routes
 router.get('/reports-blocks', adminController.getReportsAndBlocks);
+// Admin action on a user someone blocked (same options as a report: warning / suspend)
+router.post('/blocks/action', async (req, res, next) => {
+  try {
+    const mongoose = require('mongoose');
+    const User = require('../models/User.model');
+    const { blockedUserId, action, adminNotes = '', reason = 'Blocked by another user' } = req.body || {};
+    if (!mongoose.isValidObjectId(blockedUserId)) return res.status(400).json({ success: false, message: 'Invalid user' });
+    if (!['warning', 'suspended'].includes(action)) {
+      return res.status(400).json({ success: false, message: 'Valid action is required (warning, suspended)' });
+    }
+    const user = await User.findById(blockedUserId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    const notes = String(adminNotes).slice(0, 1000);
+    if (action === 'suspended') {
+      user.status = 'suspended';
+      await user.save();
+    }
+    try {
+      const { sendWarningEmail } = require('../utils/sendEmail');
+      if (user.email) {
+        await sendWarningEmail({
+          userName: user.fullName,
+          userEmail: user.email,
+          warningNumber: action === 'suspended' ? 'suspended' : 1,
+          reason,
+          adminNotes: notes,
+          totalReports: 0,
+          totalBlocks: 1,
+          reportHistory: [],
+        });
+      }
+    } catch (e) { console.error('Block action email failed:', e.message); }
+    const { createNotification } = require('../utils/notifications');
+    await createNotification({
+      userId: user._id,
+      userType: 'user',
+      title: action === 'suspended' ? 'Account Suspended' : 'Warning Received',
+      message: action === 'suspended'
+        ? 'Your account has been suspended after another user blocked you.'
+        : `You have received a warning from QuickChat admin${notes ? `: ${notes}` : '.'}`,
+      type: 'system',
+      data: { action: action === 'suspended' ? 'account_suspended' : 'warning' },
+      io: req.io,
+    }).catch(() => {});
+    res.json({ success: true, message: action === 'suspended' ? 'User suspended' : 'Warning sent' });
+  } catch (error) { next(error); }
+});
 router.put('/reports/:userId/:reportId/status', adminController.updateReportStatus);
 
 // ── Admin Add Money to User/Guest Wallet ─────────────────────────────────────
