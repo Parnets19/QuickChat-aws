@@ -52,14 +52,15 @@ module.exports = (io) => {
       
       const streamerId = streamerOf(liveStream);
       const isStreamer = streamerId === String(userId);
-      // Admins watch for free and are not listed as viewers (never billed / counted)
+      // Admins watch for free: the server flags their record isAdminViewer (never billed),
+      // countViewers skips them, and the room is not told they joined.
       const isAdminWatcher = socket.data.user?.isAdminAccount === true;
       // Record the viewer (the host is never a viewer). Done as single atomic
       // updates: a phone often sends 'join' several times at once, and the old
       // read-push-save created one viewer record per join — and billing runs
       // per record, so the same person could be charged several times.
       // Normally POST /live-streams/:id/join has already created the record.
-      if (!isStreamer && !isAdminWatcher) {
+      if (!isStreamer) {
         const added = await LiveStream.updateOne(
           { _id: liveStream._id, 'viewers.user': { $ne: userId } },
           { $push: { viewers: { user: userId, joinedAt: new Date() } } }
