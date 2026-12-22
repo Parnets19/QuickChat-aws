@@ -9,8 +9,12 @@ const DOS_AND_DONTS_POINTS = [
     text: 'To avoid privacy loss, unwanted calls, spam, harassment, number misuse, online fraud, WhatsApp privacy risks and personal data exposure.',
   },
   {
+    title: 'Always message first',
+    text: "Call only after confirming the user's availability.",
+  },
+  {
     title: 'Be respectful',
-    text: "Avoid insulting, sexually harassing, publicizing other people's private information, making statements that defame or libel anyone, violating intellectual property rights or behaving in any other inappropriate or illegal way. Non-adherence is liable to block your profile permanently on Quick Chat.",
+    text: "Avoid insulting, publicizing other people's private information, making statements that defame or libel anyone, violating intellectual property rights or behaving in any other inappropriate or illegal way. Non-adherence is liable to block your profile permanently on Quick Chat.",
   },
   {
     title: 'Keep your profile genuine',
