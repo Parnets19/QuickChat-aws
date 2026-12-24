@@ -291,6 +291,7 @@ const updateGuestStatus = async (req, res) => {
       });
     }
 
+    const before = await Guest.findById(id).select('status').lean();
     const guest = await Guest.findByIdAndUpdate(
       id,
       { status, updatedAt: new Date() },
@@ -306,6 +307,25 @@ const updateGuestStatus = async (req, res) => {
 
     logger.info(`Admin updated guest ${id} status to ${status}`);
 
+        // Tell the guest (push + their notification list) when their status really changed
+    if (guest && before && before.status !== status) {
+      const copy = {
+        suspended: ['Account Suspended', 'Your QuickChat guest account has been suspended by admin. You cannot chat or call until it is activated again. Contact support if you think this is a mistake.'],
+        active: ['Account Activated', 'Your QuickChat guest account is active again. You can chat, call and use your wallet as before.'],
+        inactive: ['Account Deactivated', 'Your QuickChat guest account has been deactivated by admin. Contact support for help.'],
+      }[status];
+      if (copy) {
+        await require('../utils/notifications').createNotification({
+          userId: guest._id.toString(),
+          userType: 'guest',
+          title: copy[0],
+          message: copy[1],
+          type: 'admin',
+          data: { action: status === 'active' ? 'account_activated' : 'account_suspended', status },
+          io: req.io,
+        }).catch((err) => console.error('Guest status notification failed:', err.message));
+      }
+    }
     res.status(200).json({
       success: true,
       message: `Guest status updated to ${status}`,
@@ -369,6 +389,16 @@ const addMoneyToGuestWallet = async (req, res) => {
 
     await transaction.save();
 
+    // Tell the guest (push + their notification list)
+    await require('../utils/notifications').createNotification({
+      userId: guest._id.toString(),
+      userType: 'guest',
+      title: '💰 Wallet Credited',
+      message: `₹${parseFloat(amount).toFixed(2)} has been added to your wallet by admin. New balance: ₹${Number(guest.wallet).toFixed(2)}.`,
+      type: 'wallet',
+      data: { amount: parseFloat(amount), reason: description, newBalance: guest.wallet },
+      io: req.io,
+    }).catch((err) => console.error('Guest wallet notification failed:', err.message));
     logger.info(`Admin added ₹${amount} to guest ${id} wallet`);
 
     res.status(200).json({

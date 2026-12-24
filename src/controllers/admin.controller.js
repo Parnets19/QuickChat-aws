@@ -398,24 +398,24 @@ const toggleProviderRecommended = async (req, res) => {
     provider.isRecommended = !provider.isRecommended;
     provider.recommendedAt = provider.isRecommended ? new Date() : null;
     await provider.save();
-    // Notify the user (in-app + push) when the badge is granted. Non-fatal, not awaited.
-    // No notification on removal.
-    if (provider.isRecommended) {
-      try {
-        const { createNotification } = require('../utils/notifications');
-        createNotification({
-          userId: provider._id,
-          userType: 'user',
-          title: "You're now Recommended ⭐",
-          message: 'Congratulations! QuickChat has given you the Recommended badge. It now shows on your profile and helps more people find you.',
-          type: 'admin',
-          data: { action: 'recommended', userId: String(provider._id) },
-          sendPush: true,
-          io: req.io,
-        }).catch(err => console.error('Recommended notification error:', err));
-      } catch (notifyErr) {
-        console.error('Recommended notification error:', notifyErr);
-      }
+    // Tell the user (in-app + push) when the badge is given or removed. Non-fatal, not awaited.
+    try {
+      const { createNotification } = require('../utils/notifications');
+      const granted = provider.isRecommended;
+      createNotification({
+        userId: provider._id,
+        userType: 'user',
+        title: granted ? "You're now Recommended ⭐" : 'Recommended badge removed',
+        message: granted
+          ? 'Congratulations! QuickChat has given you the Recommended badge. It now shows on your profile and helps more people find you.'
+          : 'The Recommended ⭐ badge has been removed from your profile by QuickChat admin. Keep your profile genuine and active, and you may get it back.',
+        type: 'admin',
+        data: { action: granted ? 'recommended' : 'recommended_removed', userId: String(provider._id) },
+        sendPush: true,
+        io: req.io,
+      }).catch(err => console.error('Recommended notification error:', err));
+    } catch (notifyErr) {
+      console.error('Recommended notification error:', notifyErr);
     }
     res.status(200).json({
       success: true,

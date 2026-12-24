@@ -39,7 +39,7 @@ const createNotification = async (options) => {
 
     // Create notification in database (skip for chat messages — they belong in chat list only)
     let notification;
-    if (saveToDatabase && userType === 'user') {
+    if (saveToDatabase && (userType === 'user' || userType === 'guest')) {
       notification = new Notification({
         user: userId,
         title,
