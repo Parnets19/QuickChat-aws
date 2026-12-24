@@ -1,4 +1,4 @@
-const { User, Consultation } = require('../models');
+const { User, Consultation, Guest } = require('../models');
 const Chat = require('../models/Chat');
 const Report = require('../models/Report.model');
 const { AppError } = require('../middlewares/errorHandler');
@@ -80,8 +80,16 @@ const submitReport = async (req, res, next) => {
     if (otherId && otherId !== String(reportedUserId)) {
       return next(new AppError('Reported user is not part of this conversation', 400));
     }
-    // Check if user exists
-    const reportedUser = await User.findById(reportedUserId);
+    // The reported person can be a registered user OR a guest (providers get calls from guests)
+    let reportedUser = await User.findById(reportedUserId);
+    let reportedIsGuest = false;
+    if (!reportedUser) {
+      const reportedGuest = await Guest.findById(reportedUserId).select('name').lean();
+      if (reportedGuest) {
+        reportedUser = { _id: reportedGuest._id, fullName: reportedGuest.name, email: '', isGuest: true };
+        reportedIsGuest = true;
+      }
+    }
     if (!reportedUser) {
       return next(new AppError('Reported user not found', 404));
     }
@@ -96,23 +104,24 @@ const submitReport = async (req, res, next) => {
       isBlocked: shouldBlock || false,
     });
 
-    // If shouldBlock is true, add to blocked users
+    // If shouldBlock is true, add to the reporter's blocked users. The reporter can be a
+    // user or a guest, and a single $push avoids re-validating their whole account
+    // (saving the full document used to fail for accounts with older data).
     if (shouldBlock) {
-      const reporter = await User.findById(reporterId);
-      
-      // Check if already blocked
-      const alreadyBlocked = reporter.blockedUsers.some(
-        (blocked) => blocked.userId.toString() === reportedUserId.toString()
+      const Reporter = req.user.isGuest ? Guest : User;
+      await Reporter.updateOne(
+        { _id: reporterId, 'blockedUsers.userId': { $ne: reportedUserId } },
+        {
+          $push: {
+            blockedUsers: {
+              userId: reportedUserId,
+              userType: reportedIsGuest ? 'Guest' : 'User',
+              reason,
+              blockedAt: new Date(),
+            },
+          },
+        }
       );
-
-      if (!alreadyBlocked) {
-        reporter.blockedUsers.push({
-          userId: reportedUserId,
-          blockedAt: new Date(),
-          reason: reason,
-        });
-        await reporter.save();
-      }
     }
 
     // Count total reports against this user
@@ -176,15 +185,17 @@ const submitReport = async (req, res, next) => {
           isBlocked: r.isBlocked,
         }));
 
-        await sendWarningEmail({
-          userName: reportedUser.fullName,
-          userEmail: reportedUser.email,
-          warningNumber: totalReports,
-          reason,
-          totalReports,
-          totalBlocks,
-          reportHistory,
-        });
+        if (reportedUser.email) {
+          await sendWarningEmail({
+            userName: reportedUser.fullName,
+            userEmail: reportedUser.email,
+            warningNumber: totalReports,
+            reason,
+            totalReports,
+            totalBlocks,
+            reportHistory,
+          });
+        }
 
         // Update report with warning sent
         report.warningsSent = totalReports;
@@ -248,6 +259,28 @@ const getAllReports = async (req, res, next) => {
 
     const total = await Report.countDocuments(query);
 
+    // A guest isn't in the User collection, so their populate comes back empty:
+    // fill the name in from the Guest collection so the admin sees who it was.
+    const emptyIds = new Set();
+    reports.forEach((r) => {
+      if (!r.reporter && r.get('reporter')) emptyIds.add(String(r.get('reporter')));
+      if (!r.reported && r.get('reported')) emptyIds.add(String(r.get('reported')));
+    });
+    let guestById = {};
+    if (emptyIds.size) {
+      const guests = await Guest.find({ _id: { $in: [...emptyIds] } }).select('name mobile').lean();
+      guestById = Object.fromEntries(guests.map((g) => [String(g._id), g]));
+    }
+    const asGuest = (id) => {
+      const g = id && guestById[String(id)];
+      return g ? { _id: g._id, fullName: `${g.name} (Guest)`, mobile: g.mobile, email: '', isGuest: true } : null;
+    };
+    const data = reports.map((r) => {
+      const obj = r.toObject();
+      if (!obj.reporter) obj.reporter = asGuest(r.get('reporter')) || obj.reporter;
+      if (!obj.reported) obj.reported = asGuest(r.get('reported')) || obj.reported;
+      return obj;
+    });
     // Get statistics
     const stats = await Report.aggregate([
       {
@@ -260,7 +293,7 @@ const getAllReports = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      data: reports,
+      data,
       stats,
       pagination: {
         page: parseInt(page),
